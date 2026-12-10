@@ -322,24 +322,64 @@ route('PUT', '/api/settings', async ({ req, env }) => {
   return json(await getSettings(env));
 }, 'owner');
 
-route('GET', '/api/categories', async ({ env }) => {
-  const { results } = await env.DB.prepare('SELECT * FROM categories ORDER BY name').all();
-  return json(results);
-});
+// Categories are the owner's own master data: any names, one level of sub-categories, archive instead of delete.
+const optNum = (x) => (x === '' || x == null ? null : num(x));
+const CATEGORY_LIST_SQL = `SELECT c.*,
+    (SELECT COUNT(*) FROM products p WHERE p.category_id = c.id AND p.active = 1) AS products,
+    (SELECT COUNT(*) FROM categories k WHERE k.parent_id = c.id) AS children
+  FROM categories c ORDER BY c.sort, c.name`;
+
+route('GET', '/api/categories', async ({ env }) => json((await env.DB.prepare(CATEGORY_LIST_SQL).all()).results));
+
+async function categoryValues(env, b, id = null) {
+  const name = str(b.name);
+  if (!name) throw new HttpError(400, 'missing_fields');
+  const parent = int(b.parent_id) || null;
+  if (parent) {
+    if (parent === id) throw new HttpError(400, 'bad_parent');
+    const pc = await env.DB.prepare('SELECT parent_id FROM categories WHERE id = ?').bind(parent).first();
+    // Only one level: the parent must itself be a top category, and a category with sub-categories stays on top.
+    if (!pc || pc.parent_id) throw new HttpError(400, 'bad_parent');
+    if (id && (await env.DB.prepare('SELECT 1 FROM categories WHERE parent_id = ?').bind(id).first())) throw new HttpError(400, 'has_children');
+  }
+  const dup = await env.DB.prepare(`SELECT id FROM categories WHERE lower(name) = lower(?) AND COALESCE(parent_id, 0) = ? AND id != ?`)
+    .bind(name, parent || 0, id || 0).first();
+  if (dup) throw new HttpError(409, 'category_taken');
+  return [name, str(b.name_en), parent, optNum(b.retail_margin_pct), optNum(b.wholesale_markup), int(b.sort) || 0, b.active === false || b.active === 0 ? 0 : 1];
+}
+
 route('POST', '/api/categories', async ({ req, env }) => {
+  const r = await env.DB.prepare(`INSERT INTO categories (name, name_en, parent_id, retail_margin_pct, wholesale_markup, sort, active)
+    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`).bind(...(await categoryValues(env, await body(req)))).first();
+  return json({ id: r.id });
+}, 'owner');
+
+route('PATCH', '/api/categories/:id', async ({ req, env, params }) => {
+  const id = int(params.id);
   const b = await body(req);
-  if (!str(b.name)) throw new HttpError(400, 'missing_fields');
-  await env.DB.prepare('INSERT INTO categories (name, retail_margin_pct, wholesale_markup) VALUES (?, ?, ?)')
-    .bind(str(b.name), b.retail_margin_pct === '' || b.retail_margin_pct == null ? null : num(b.retail_margin_pct),
-      b.wholesale_markup === '' || b.wholesale_markup == null ? null : num(b.wholesale_markup)).run();
+  const cur = await env.DB.prepare('SELECT * FROM categories WHERE id = ?').bind(id).first();
+  if (!cur) throw new HttpError(404, 'not_found');
+  // Fields left out keep their value, so "archive" can send only { active: false }.
+  const merged = { ...cur, ...b };
+  await env.DB.prepare(`UPDATE categories SET name = ?, name_en = ?, parent_id = ?, retail_margin_pct = ?, wholesale_markup = ?, sort = ?, active = ? WHERE id = ?`)
+    .bind(...(await categoryValues(env, merged, id)), id).run();
   return json({ ok: true });
 }, 'owner');
-route('PATCH', '/api/categories/:id', async ({ req, env, params }) => {
-  const b = await body(req);
-  await env.DB.prepare('UPDATE categories SET name = ?, retail_margin_pct = ?, wholesale_markup = ? WHERE id = ?')
-    .bind(str(b.name), b.retail_margin_pct === '' || b.retail_margin_pct == null ? null : num(b.retail_margin_pct),
-      b.wholesale_markup === '' || b.wholesale_markup == null ? null : num(b.wholesale_markup), int(params.id)).run();
-  return json({ ok: true });
+
+// Delete only an unused category; with ?move_to=<id> its products move there first.
+route('DELETE', '/api/categories/:id', async ({ env, params, url }) => {
+  const id = int(params.id);
+  const moveTo = int(url.searchParams.get('move_to')) || null;
+  const use = await env.DB.prepare(`SELECT (SELECT COUNT(*) FROM products WHERE category_id = ?) AS products,
+    (SELECT COUNT(*) FROM categories WHERE parent_id = ?) AS children`).bind(id, id).first();
+  if (use.children) throw new HttpError(409, 'category_in_use', use);
+  if (use.products && !moveTo) throw new HttpError(409, 'category_in_use', use);
+  if (moveTo && (moveTo === id || !(await env.DB.prepare('SELECT 1 FROM categories WHERE id = ?').bind(moveTo).first()))) throw new HttpError(400, 'bad_parent');
+  await env.DB.batch([
+    ...(moveTo ? [env.DB.prepare('UPDATE products SET category_id = ? WHERE category_id = ?').bind(moveTo, id)] : []),
+    env.DB.prepare('DELETE FROM categories WHERE id = ?').bind(id),
+  ]);
+  return json({ ok: true, moved: moveTo ? use.products : 0 });
 }, 'owner');
 
 route('GET', '/api/suppliers', async ({ env }) => {
@@ -951,6 +991,26 @@ route('PUT', '/api/orders/:id/items', async ({ req, env, params, user }) => {
   return json({ ok: true, total });
 });
 
+// A paid order that was cancelled or returned: record the money given back, so cash-in and the order balance are right.
+route('POST', '/api/orders/:id/refund', async ({ req, env, params, user }) => {
+  const id = int(params.id);
+  const b = await body(req);
+  const o = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
+  if (!o) throw new HttpError(404, 'not_found');
+  if (!CLOSED_ORDER.includes(o.status)) throw new HttpError(400, 'refund_only_closed');
+  const amount = r2(b.amount);
+  if (amount <= 0) throw new HttpError(400, 'bad_amount');
+  if (amount > o.paid_amount + 0.005) throw new HttpError(400, 'amount_more_than_paid', { paid: o.paid_amount });
+  const method = b.method === 'cash' ? 'cash' : 'aba';
+  await env.DB.batch([
+    env.DB.prepare(`INSERT INTO payments (order_id, amount, method, received_at, note, user_id) VALUES (?, ?, ?, ?, 'refund', ?)`)
+      .bind(id, -amount, method, str(b.refunded_at) || todayPP(), user.id),
+    env.DB.prepare(`UPDATE orders SET paid_amount = ROUND(paid_amount - ?, 2), updated_at = datetime('now') WHERE id = ?`).bind(amount, id),
+    env.DB.prepare(`INSERT INTO order_events (order_id, status, note, user_id) VALUES (?, ?, 'refund', ?)`).bind(id, o.status, user.id),
+  ]);
+  return json({ ok: true, paid_after: r2(o.paid_amount - amount) });
+}, 'perm:order_cancel');
+
 // ----- money: payments, COD settlements, expenses (Phase 2) -----
 const EXPENSE_CATEGORIES = ['ads_facebook', 'ads_tiktok', 'ads_khmer24', 'packaging', 'delivery', 'rent', 'salary', 'utilities', 'platform_fees', 'other'];
 const AD_CHANNEL = { ads_facebook: 'facebook', ads_tiktok: 'tiktok', ads_khmer24: 'khmer24' };
@@ -1107,7 +1167,8 @@ route('GET', '/api/reports/pnl', async ({ env, url }) => {
         WHERE ${live} AND ${pm} >= ? GROUP BY m`).bind(since).all(),
     env.DB.prepare(`SELECT substr(spent_at, 1, 7) AS m, category, SUM(amount) AS amount FROM expenses
         WHERE substr(spent_at, 1, 7) >= ? GROUP BY m, category`).bind(since).all(),
-    env.DB.prepare(`SELECT p.method, SUM(p.amount) AS amount FROM payments p WHERE substr(p.received_at, 1, 7) = ? GROUP BY p.method
+    env.DB.prepare(`SELECT CASE WHEN p.note = 'refund' THEN 'refunds' ELSE p.method END AS method, SUM(p.amount) AS amount
+      FROM payments p WHERE substr(p.received_at, 1, 7) = ? GROUP BY 1
       UNION ALL SELECT 'cod_fees', -SUM(fees) FROM cod_settlements WHERE substr(received_at, 1, 7) = ?`).bind(month, month).all(),
     env.DB.prepare(`SELECT o.channel, COUNT(*) AS orders, SUM(o.subtotal - o.discount + o.delivery_fee - o.delivery_cost) AS net_sales
         FROM orders o WHERE ${live} AND ${pm} = ? GROUP BY o.channel`).bind(month).all(),
@@ -1258,7 +1319,7 @@ route('GET', '/api/public/catalog', async ({ env }) => {
   const [{ results: products }, { results: variants }, { results: cats }] = await Promise.all([
     env.DB.prepare(`SELECT id, name_km, name_en, category_id, photo_key FROM products WHERE active = 1 ORDER BY id DESC`).all(),
     env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1 AND v.retail_price > 0 ORDER BY v.id').all(),
-    env.DB.prepare('SELECT id, name FROM categories ORDER BY name').all(),
+    env.DB.prepare('SELECT id, name, name_en, parent_id FROM categories WHERE active = 1 ORDER BY sort, name').all(),
   ]);
   const byProduct = {};
   for (const v of variants)
@@ -1307,6 +1368,8 @@ route('GET', '/api/dashboard', async ({ env, user }) => {
       WHERE ${live} AND substr(${pp}, 1, 7) = ? GROUP BY v.id ORDER BY qty DESC LIMIT 8`).bind(month).all(),
     env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1').all(),
   ]);
+  const { results: refundDue } = await env.DB.prepare(`SELECT id, code, status, paid_amount FROM orders
+    WHERE status IN ('cancelled', 'returned') AND paid_amount > 0.005 ORDER BY id DESC LIMIT 20`).all();
   const all = variants.results.map((v) => withForecast(v, settings));
   const watch = all.filter((v) => v.is_low || v.runs_out_before_eta)
     .sort((a, b) => (b.runs_out_before_eta - a.runs_out_before_eta) || (a.stock - b.stock)).slice(0, 20);
@@ -1316,6 +1379,7 @@ route('GET', '/api/dashboard', async ({ env, user }) => {
     channels: byChannel.results, unpaid, top: top.results,
     watch: owner ? watch : watch.map(hideCost),
     incoming_units: sum(all.map((v) => v.incoming)),
+    refund_due: refundDue,
   };
   if (owner) out.stock_value = r2(sum(all.filter((v) => v.stock > 0).map((v) => v.stock * v.cost)));
   return json(out);

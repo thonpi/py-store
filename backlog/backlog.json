@@ -699,6 +699,101 @@
         }
       ],
       "created": "2026-12-10"
+    },
+    {
+      "key": "PYS-28",
+      "epic": "P2",
+      "type": "Story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Refund when a paid order is returned",
+      "description": "Found in the full local test (2026-12-10): returning a paid order puts stock back but records no refund, so P&L cash-in still counts the money. Add a refund (amount, ABA/cash, date) on return, as a negative payment; decide with the user whether partial refunds are needed.",
+      "subtasks": [
+        {
+          "title": "POST /api/orders/:id/refund (cancelled/returned only, ≤ paid, ABA or cash, date)",
+          "done": true
+        },
+        {
+          "title": "Refund = negative payment + order event; paid amount goes down",
+          "done": true
+        },
+        {
+          "title": "P&L cash-in shows Refunds as its own line",
+          "done": true
+        },
+        {
+          "title": "Dashboard lists paid orders that were cancelled/returned without a refund",
+          "done": true
+        },
+        {
+          "title": "Order screen: Refund button, and the dialog opens right after cancelling/returning a paid order",
+          "done": true
+        },
+        {
+          "title": "Permission: same as cancel/return (order_cancel)",
+          "done": true
+        }
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "key": "PYS-29",
+      "epic": "P1",
+      "type": "Story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Categories as master data the owner defines freely",
+      "description": "User request 2026-12-10: define any categories (Electronics, Perfume, Clothes, Agriculture…) and map products to them. Khmer + English names, optional sub-category, own margin, archive instead of delete, product counts, filter and catalogue grouping.",
+      "subtasks": [
+        {
+          "title": "Migration 0006: English name, parent (one level), display order, archive",
+          "done": true
+        },
+        {
+          "title": "Categories page (Settings → Manage): add, edit, sub-category, archive/restore, delete, move products then delete",
+          "done": true
+        },
+        {
+          "title": "Product form, product list and price list use the tree; filtering a parent includes its sub-categories",
+          "done": true
+        },
+        {
+          "title": "Margins fall back: sub-category → parent → shop",
+          "done": true
+        },
+        {
+          "title": "Public shop: top categories as chips in the visitor language; archived ones hidden",
+          "done": true
+        }
+      ],
+      "created": "2026-12-10"
+    },
+    {
+      "key": "PYS-30",
+      "epic": "OPS",
+      "type": "Task",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Acceptance test scripts in the repo",
+      "description": "Keep the full-shop-day test (API + screens, fake Telegram, fresh DB) in app/test/acceptance so it can be rerun before each deploy.",
+      "subtasks": [
+        {
+          "title": "app/test/acceptance: run.mjs (fresh DB, port 8790, fake Telegram), api.mjs (125 checks), ui.mjs (92 screen checks)",
+          "done": true
+        },
+        {
+          "title": "npm run test:acceptance (-- --api for API only)",
+          "done": true
+        },
+        {
+          "title": "Playwright 1.49.1 as dev dependency; neutral test photo fixture",
+          "done": true
+        }
+      ],
+      "created": "2026-12-10"
     }
   ],
   "questions": [
@@ -771,6 +866,18 @@
     {
       "date": "2026-12-10",
       "text": "Deployed (PYS-10): live at store.pydigital.dev; D1 + R2 in APAC, migrations 0001-0005, Telegram connected, first live backup taken."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "Full local acceptance test on a fresh DB: 89/89 API checks (setup, settings, products, purchase pipeline + landed cost, staff limits, orders, edits, cancel/return, COD settlement, wholesale credit, expenses, P&L, catalogue privacy, Telegram alerts + 08:00 summary, lockout, CSRF, logout); 68 screen visits owner+staff km/en with no errors; order click-through and shop page OK; P&L numbers checked by hand. Gap found → PYS-28 refunds."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "Clean stop: user request after deploy and full test."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "Built PYS-28 refunds, PYS-29 categories as master data, PYS-30 acceptance tests in repo (npm run test:acceptance: 125 API + 92 screen checks). Header/login/titles/hashtag now follow the shop_name setting (brand stays PY Store - ហាង ភីវ៉ាយ). Live needs migration 0006 + deploy (ask first)."
     }
   ]
 }

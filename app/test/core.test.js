@@ -50,10 +50,10 @@ test('Khmer and English have the same keys, and every key the app uses exists', 
     ch_: ['facebook', 'tiktok', 'khmer24', 'telegram', 'walkin', 'other'], pay_: ['cod', 'aba', 'cash'], tier_: ['retail', 'wholesale'],
     role_: ['owner', 'staff'],
     exp_: ['ads_facebook', 'ads_tiktok', 'ads_khmer24', 'packaging', 'delivery', 'rent', 'salary', 'utilities', 'platform_fees', 'other'],
-    tab_: ['cod', 'expenses', 'pnl', 'stock'], perm_: PERM_KEYS, permh_: PERM_KEYS, pn_: ['opening', 'correction', 'customer_payment'], ev_: ['preorder', 'items_edited', 'cod_settlement', 'customer_payment'], mv_: ['receive', 'sale', 'cancel', 'return', 'damage', 'adjust', 'sample'],
+    tab_: ['cod', 'expenses', 'pnl', 'stock'], perm_: PERM_KEYS, permh_: PERM_KEYS, pn_: ['opening', 'correction', 'customer_payment', 'refund'], ev_: ['preorder', 'items_edited', 'cod_settlement', 'customer_payment', 'refund'], mv_: ['receive', 'sale', 'cancel', 'return', 'damage', 'adjust', 'sample'],
     adj_: ['receive', 'adjust', 'damage', 'sample', 'return'],
     set_: ['shop_name', 'shop_phone', 'cny_rate', 'khr_rate', 'agent_fee_pct', 'retail_margin_pct', 'wholesale_markup', 'wholesale_min_qty', 'min_margin_pct', 'low_stock', 'lead_time_days'] };
-  const ternary = ['setup_title', 'login_title', 'create_owner', 'login', 'confirm_cancel', 'confirm_return', 'disable', 'enable', 'no_match', 'no_products', 'counted_qty', 'add_expense', 'edit_expense', 'tg_step1', 'tg_step2', 'tg_step3', 'tg_step4', 'doc_invoice', 'doc_receipt', 'doc_no', 'doc_bill_to', 'doc_item', 'doc_unit_price', 'doc_amount', 'doc_delivery', 'doc_thanks', 'label_from', 'label_paid', 'pcs', 'date', 'qty', 'subtotal', 'discount', 'total', 'paid', 'balance_due', 'payment'];
+  const ternary = ['setup_title', 'login_title', 'create_owner', 'login', 'confirm_cancel', 'confirm_return', 'disable', 'enable', 'no_match', 'no_products', 'counted_qty', 'add_expense', 'edit_expense', 'tg_step1', 'tg_step2', 'tg_step3', 'tg_step4', 'doc_invoice', 'doc_receipt', 'doc_no', 'doc_bill_to', 'doc_item', 'doc_unit_price', 'doc_amount', 'doc_delivery', 'doc_thanks', 'label_from', 'label_paid', 'pcs', 'date', 'qty', 'subtotal', 'discount', 'total', 'paid', 'balance_due', 'payment', 'archive', 'restore', 'refunds', 'err_has_children', 'err_owner_only'];
   const all = [...used, ...ternary, ...Object.entries(prefixed).flatMap(([p, ks]) => ks.map((k) => p + k))];
   const missing = [...new Set(all)].filter((k) => !(k in DICT.km));
   assert.deepEqual(missing, []);

@@ -25,7 +25,25 @@ const fmtDate = (s, time = true) => {
 const todayYMD = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10);
 const daysUntil = (ymd) => (ymd ? Math.round((Date.parse(ymd + 'T00:00:00Z') - Date.parse(todayYMD() + 'T00:00:00Z')) / 86400e3) : null);
 const pname = (o) => (getLang() === 'en' && o.name_en ? o.name_en : o.name_km);
-const photo = (key, cls = 'thumb') => (key ? `<img class="${cls}" src="/photo/${encodeURIComponent(key)}" alt="" loading="lazy">` : `<div class="${cls}">PY</div>`);
+// The shop's name comes from Settings: "PY Store - ហាង ភីវ៉ាយ" → parts ["PY Store", "ហាង ភីវ៉ាយ"].
+const DEFAULT_SHOP = 'PY Store - ហាង ភីវ៉ាយ';
+const shopName = () => S.settings.shop_name || DEFAULT_SHOP;
+const shopParts = () => shopName().split(/\s+[-–·|]\s+/);
+// Placeholder for products without a photo: the first word of the name, e.g. "PY".
+const shopInitials = () => shopParts()[0].split(' ')[0].slice(0, 3) || '?';
+const brandHtml = (name = shopParts()[0]) => { const [first, ...rest] = name.split(' '); return `<b>${esc(first)}</b> ${esc(rest.join(' '))}`; };
+const photo = (key, cls = 'thumb') => (key ? `<img class="${cls}" src="/photo/${encodeURIComponent(key)}" alt="" loading="lazy">` : `<div class="${cls}">${esc(shopInitials())}</div>`);
+
+// Categories: the owner's own list, one level of sub-categories, archived ones kept for old products.
+const catById = (id) => S.cats.find((c) => c.id == id);
+const catName = (c) => (c ? (getLang() === 'en' && c.name_en ? c.name_en : c.name) : '');
+const catLabel = (id) => { const c = catById(id); if (!c) return ''; const pc = c.parent_id && catById(c.parent_id); return pc ? `${catName(pc)} › ${catName(c)}` : catName(c); };
+const catOrdered = (keep = (c) => c.active) => S.cats.filter((c) => !c.parent_id).flatMap((top) =>
+  [top, ...S.cats.filter((c) => c.parent_id === top.id)]).filter(keep);
+const catOptions = (sel, keep) => catOrdered(keep || ((c) => c.active || c.id == sel))
+  .map((c) => opt(c.id, (c.parent_id ? '\u00a0\u00a0└ ' : '') + catName(c) + (c.active ? '' : ` (${t('archived')})`), sel)).join('');
+// A product is "in" a category when it is mapped to it or to one of its sub-categories.
+const inCat = (id, cat) => !cat || String(id) === String(cat) || String(catById(id)?.parent_id) === String(cat);
 const badge = (status) => `<span class="badge ${esc(status)}">${esc(t('st_' + status))}</span>`;
 const opt = (value, label, sel) => `<option value="${esc(value)}"${String(sel ?? '') === String(value) ? ' selected' : ''}>${esc(label)}</option>`;
 const field = (name, label, value = '', attrs = '') => `<div><label for="f-${name}">${esc(label)}</label><input id="f-${name}" name="${name}" value="${esc(value ?? '')}" ${attrs}></div>`;
@@ -84,9 +102,10 @@ function searchVariants(q) {
 
 // Suggested prices from cost and the category's (or shop's) margin settings.
 function suggest(cost, categoryId) {
-  const c = S.cats.find((x) => x.id == categoryId) || {};
-  const m = Math.min(95, c.retail_margin_pct ?? S.settings.retail_margin_pct);
-  const mk = c.wholesale_markup ?? S.settings.wholesale_markup;
+  const c = catById(categoryId) || {};
+  const pc = (c.parent_id && catById(c.parent_id)) || {};
+  const m = Math.min(95, c.retail_margin_pct ?? pc.retail_margin_pct ?? S.settings.retail_margin_pct);
+  const mk = c.wholesale_markup ?? pc.wholesale_markup ?? S.settings.wholesale_markup;
   return {
     retail: cost > 0 ? Math.max(0.5, Math.round((cost / (1 - m / 100)) * 2) / 2) : 0,
     wholesale: cost > 0 ? Math.round(cost * mk * 10) / 10 : 0,
@@ -129,7 +148,7 @@ function shell() {
   const cur = '#/' + (location.hash.replace(/^#\/?/, '').split(/[/?]/)[0] || '');
   return `
   <header class="top">
-    <a class="brand" href="#/"><b>PY</b> Store</a>
+    <a class="brand" href="#/">${brandHtml()}</a>
     <div class="who">
       <span class="name">${esc(S.me.name)}${owner() ? '' : ' · ' + esc(t('role_staff'))}</span>
       <button id="lang" type="button">${getLang() === 'km' ? 'EN' : 'ខ្មែរ'}</button>
@@ -147,6 +166,7 @@ function shell() {
 async function render() {
   const app = $('#app');
   document.documentElement.lang = getLang();
+  document.title = shopName();
   if (!S.me) return renderAuth(app);
   app.innerHTML = shell();
   $('#lang').onclick = () => { setLang(getLang() === 'km' ? 'en' : 'km'); render(); };
@@ -169,7 +189,8 @@ async function renderAuth(app) {
   if (r.user) { S.me = r.user; S.settings = r.settings; return boot(); }
   const setup = r.needsSetup;
   app.innerHTML = `<div class="auth"><form class="card stack" id="authf">
-    <div class="brand"><b style="color:var(--coral)">PY</b> Store · ហាង ភីវ៉ាយ</div>
+    <div class="brand">${brandHtml((r.settings?.shop_name || DEFAULT_SHOP).split(/\s+[-–·|]\s+/)[0])}</div>
+    <div class="muted">${esc((r.settings?.shop_name || DEFAULT_SHOP).split(/\s+[-–·|]\s+/)[1] || '')}</div>
     <h1>${esc(t(setup ? 'setup_title' : 'login_title'))}</h1>
     ${setup ? `<p class="muted small">${esc(t('setup_help'))}</p>` + field('name', t('your_name'), '', 'required') : ''}
     ${field('username', t('username'), '', 'required autocomplete="username" autocapitalize="none"')}
@@ -213,6 +234,8 @@ async function viewDashboard(v) {
       ${owner() ? stat(t('stock_value'), money(d.stock_value), esc(t('at_cost'))) : ''}
       ${stat(t('incoming_units'), `<span class="num">${d.incoming_units}</span>`, `<a href="#/purchases">${esc(t('see_pipeline'))}</a>`)}
     </div>
+    ${d.refund_due?.length ? `<div class="card"><h2>${esc(t('refund_due_title'))}</h2><p class="hint">${esc(t('refund_due_help'))}</p>
+      <table>${d.refund_due.map((o) => `<tr class="link" data-href="#/orders/${o.id}"><td class="num"><b>${esc(o.code)}</b></td><td>${badge(o.status)}</td><td class="num">${money(o.paid_amount)}</td></tr>`).join('')}</table></div>` : ''}
     <div class="card">
       <h2>${esc(t('open_orders'))}</h2>
       <div class="chips">${openCount.map((s) => `<a class="chip" href="#/orders?status=${s}">${esc(t('st_' + s))}<span class="n num">${d.open[s] || 0}</span></a>`).join('')}</div>
@@ -498,6 +521,27 @@ async function viewOrderNew(v) {
   f.phone.focus();
 }
 
+function refundDialog(o) {
+  const dlg = document.createElement('dialog');
+  dlg.innerHTML = `<form method="dialog" class="stack" id="rf">
+    <h2>${esc(t('refund'))}: <span class="num">${esc(o.code)}</span></h2>
+    <p class="small">${esc(t('refund_help'))}</p>
+    ${field('amount', t('amount_usd'), o.paid_amount.toFixed(2), `type="number" step="0.01" min="0.01" max="${o.paid_amount}" required inputmode="decimal"`)}
+    <div><label>${esc(t('refunded_from'))}</label><select name="method">${opt('aba', t('pay_aba'), o.payment_method)}${opt('cash', t('pay_cash'), o.payment_method)}</select></div>
+    ${field('refunded_at', t('date'), todayYMD(), 'type="date" required')}
+    <div class="row"><button class="btn primary" value="ok">${esc(t('record_refund'))}</button><button class="btn ghost" value="cancel" formnovalidate>${esc(t('not_now'))}</button></div>
+  </form>`;
+  document.body.append(dlg);
+  dlg.onclose = async () => {
+    const d = formData($('#rf', dlg));
+    const ok = dlg.returnValue === 'ok';
+    dlg.remove();
+    if (!ok) return;
+    try { await api(`/api/orders/${o.id}/refund`, { method: 'POST', body: d }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
+  };
+  dlg.showModal();
+}
+
 function customerMessage(o) {
   const lines = o.items.map((i) => `- ${i.name_km}${i.option ? ' (' + i.option + ')' : ''} x${i.qty} = ${moneyText(i.qty * i.unit_price)}`);
   return [
@@ -510,7 +554,7 @@ function customerMessage(o) {
     o.paid_amount > 0 ? `បានបង់: ${moneyText(o.paid_amount)} · នៅសល់: ${moneyText(Math.max(0, o.total - o.paid_amount))}` : null,
     o.address || o.province ? `អាសយដ្ឋាន: ${[o.address, o.province].filter(Boolean).join(', ')}` : null,
     o.tracking ? `លេខតាមដាន: ${o.courier || ''} ${o.tracking}` : null,
-    `អរគុណច្រើនដែលបានគាំទ្រ ${S.settings.shop_name || 'PY Store'} ❤️`,
+    `អរគុណច្រើនដែលបានគាំទ្រ ${shopName()} ❤️`,
   ].filter(Boolean).join('\n');
 }
 
@@ -551,6 +595,8 @@ async function viewOrder(v, id) {
           <div class="big"><span>${esc(t('total'))}</span>${money(o.total)}</div>
           <div><span>${esc(t('paid'))} (${esc(t('pay_' + o.payment_method))})</span>${money(o.paid_amount)}</div>
           ${balance > 0 && !closed ? `<div><b>${esc(t('balance_due'))}</b><b>${money(balance)}</b></div>` : ''}
+          ${closed && o.paid_amount > 0.005 ? `<div class="alert" style="display:block;margin-top:.5rem">${esc(t('refund_due_msg'))} <b>${money(o.paid_amount)}</b>
+            ${can('order_cancel') ? `<div style="margin-top:.4rem"><button type="button" class="btn sm dark noprint" id="refund">${esc(t('refund'))}</button></div>` : ''}</div>` : ''}
           ${owner() ? `<div class="muted"><span>${esc(t('delivery_cost'))}</span>${money(o.delivery_cost)}</div><div><b>${esc(t('profit'))}</b><b>${money(o.profit)}</b></div>` : ''}
         </div>
       </div>
@@ -581,8 +627,16 @@ async function viewOrder(v, id) {
     <div class="card"><h2>${esc(t('history'))}</h2><ul class="timeline">${o.events.map((e) => `<li>${badge(e.status)} ${esc(fmtDate(e.created_at))} · ${esc(e.user_name || '')}${e.note ? ' · ' + esc(t('ev_' + e.note) || e.note) : ''}</li>`).join('')}</ul></div>
   </div>`;
   const setStatus = async (status) => {
-    try { await api('/api/orders/' + id, { method: 'PATCH', body: { status } }); toast(t('saved')); render(); } catch (e) { toast(e.message, true); }
+    try {
+      await api('/api/orders/' + id, { method: 'PATCH', body: { status } });
+      toast(t('saved'));
+      // A paid order that is cancelled or returned: offer to record the refund straight away.
+      if (['cancelled', 'returned'].includes(status) && o.paid_amount > 0.005) S.askRefund = o.id;
+      render();
+    } catch (e) { toast(e.message, true); }
   };
+  if ($('#refund')) $('#refund').onclick = () => refundDialog(o);
+  if (S.askRefund === o.id) { S.askRefund = null; if (closed && o.paid_amount > 0.005 && can('order_cancel')) refundDialog(o); }
   if (next) $('#next').onclick = () => setStatus(next);
   $$('[data-st]').forEach((b) => (b.onclick = () => confirm(t(b.dataset.st === 'cancelled' ? 'confirm_cancel' : 'confirm_return')) && setStatus(b.dataset.st)));
   $('#copy').onclick = async () => {
@@ -603,7 +657,7 @@ async function viewProducts(v) {
   const cat = q.cat || '';
   const text = (q.q || '').toLowerCase();
   const list = products.filter((p) => {
-    if (cat && String(p.category_id) !== cat) return false;
+    if (!inCat(p.category_id, cat)) return false;
     if (text && ![p.name_km, p.name_en, ...p.variants.map((x) => x.sku + ' ' + (x.option || ''))].some((s) => String(s || '').toLowerCase().includes(text))) return false;
     if (filter === 'low') return p.variants.some((x) => x.is_low);
     if (filter === 'incoming') return p.variants.some((x) => x.incoming > 0);
@@ -616,7 +670,7 @@ async function viewProducts(v) {
   <div class="stack">
     <div class="spread"><h1>${esc(t('nav_products'))} <span class="muted small">${products.length}</span></h1><div class="row"><a class="btn" href="#/pricelist">${esc(t('price_list'))}</a>${owner() ? `<a class="btn primary" href="#/products/new">+ ${esc(t('new_product'))}</a>` : ''}</div></div>
     <form id="qf" class="row"><input name="q" class="grow" style="max-width:360px" placeholder="${esc(t('search_product'))}" value="${esc(q.q || '')}">
-      <select name="cat" style="width:auto"><option value="">${esc(t('all_categories'))}</option>${S.cats.map((c) => opt(c.id, c.name, cat)).join('')}</select>
+      <select name="cat" style="width:auto"><option value="">${esc(t('all_categories'))}</option>${catOptions(cat, (c) => c.active || String(c.id) === cat)}</select>
       <button class="btn">${esc(t('search'))}</button></form>
     <div class="chips">${[['all', 'all'], ['low', 'low_stock'], ['incoming', 'incoming'], ['risk', 'risk_filter']].map(([k, l]) =>
       `<a class="chip ${filter === k ? 'on' : ''}" href="${href({ f: k })}">${esc(t(l))}</a>`).join('')}</div>
@@ -627,7 +681,7 @@ async function viewProducts(v) {
         const eta = p.variants.map((x) => x.next_eta).filter(Boolean).sort()[0];
         const risk = p.variants.some((x) => x.runs_out_before_eta), low = p.variants.some((x) => x.is_low);
         return `<a class="list-item" href="#/products/${p.id}">${photo(p.photo_key)}
-          <div class="grow"><b>${esc(pname(p))}</b> ${p.category_name ? `<span class="hint">${esc(p.category_name)}</span>` : ''}
+          <div class="grow"><b>${esc(pname(p))}</b> ${p.category_id ? `<span class="hint">${esc(catLabel(p.category_id))}</span>` : ''}
             <div class="small muted">${p.variants.length} ${esc(t('variants_unit'))} · ${prices.length ? money(Math.min(...prices)) + (Math.max(...prices) > Math.min(...prices) ? '–' + money(Math.max(...prices)) : '') : '–'}</div>
             <div class="small">${esc(t('on_hand'))} <b class="num">${stock}</b>${inc ? ` · <span style="color:#126B45">+${inc} ${esc(t('incoming'))}${eta ? ' · ' + esc(eta) : ''}</span>` : ''}
               ${risk ? `<span class="badge bad">${esc(t('risk_filter'))}</span>` : low ? `<span class="badge warn">${esc(t('low_stock'))}</span>` : ''}</div>
@@ -664,7 +718,7 @@ async function viewProduct(v, id) {
 
   const infoView = `<div class="card"><div class="row" style="align-items:flex-start">${photo(p.photo_key, 'thumb lg')}
     <div class="grow"><p><b>${esc(p.name_km)}</b>${p.name_en ? `<br><span class="muted">${esc(p.name_en)}</span>` : ''}</p>
-    <p class="small">${esc(p.category_name || '')}</p>${p.notes ? `<p class="small">${esc(p.notes)}</p>` : ''}</div></div>
+    <p class="small">${esc(catLabel(p.category_id))}</p>${p.notes ? `<p class="small">${esc(p.notes)}</p>` : ''}</div></div>
     <div class="table-wrap"><table><tr><th>SKU</th><th>${esc(t('option'))}</th><th class="num">${esc(t('price'))}</th><th class="num">${esc(t('wholesale'))}</th></tr>
     ${p.variants.filter((x) => x.active).map((x) => `<tr><td class="num">${esc(x.sku)}</td><td>${esc(x.option || '')}</td><td class="num">${money(x.retail_price)}<div class="hint">${khr(x.retail_price)}</div></td><td class="num">${money(x.wholesale_price)}</td></tr>`).join('')}</table></div></div>`;
 
@@ -674,7 +728,7 @@ async function viewProduct(v, id) {
       <div class="fields grow">
         ${field('name_km', t('name_km'), p.name_km, 'required')}
         ${field('name_en', t('name_en'), p.name_en)}
-        <div><label>${esc(t('category'))}</label><select name="category_id"><option value="">–</option>${S.cats.map((c) => opt(c.id, c.name, p.category_id)).join('')}</select></div>
+        <div><label>${esc(t('category'))} · <a href="#/categories">${esc(t('manage'))}</a></label><select name="category_id"><option value="">–</option>${catOptions(p.category_id)}</select></div>
         <div><label>${esc(t('supplier'))}</label><select name="supplier_id"><option value="">–</option>${S.suppliers.map((s) => opt(s.id, s.name, p.supplier_id)).join('')}</select></div>
         <div class="wide"><label>${esc(t('source_url'))}</label><div class="row"><input name="source_url" class="grow" value="${esc(p.source_url || '')}" placeholder="https://detail.1688.com/...">${p.source_url ? `<a class="btn sm" target="_blank" rel="noopener" href="${esc(p.source_url)}">↗</a>` : ''}</div></div>
         <div class="wide"><label>${esc(t('note'))}</label><input name="notes" value="${esc(p.notes || '')}"></div>
@@ -790,7 +844,7 @@ function postText(p) {
     s.shop_telegram ? `💬 ${s.shop_telegram}` : null,
     s.catalog_enabled === '1' ? `🛍️ ${location.origin}/shop` : null,
     '',
-    ['#PYStore', tag(p.category_name), tag(p.name_km), '#ទំនិញល្អតម្លៃថោក', '#Cambodia'].filter((x) => x.length > 1).join(' '),
+    [tag(shopParts()[0]), tag(catById(p.category_id)?.name), tag(p.name_km), '#ទំនិញល្អតម្លៃថោក', '#Cambodia'].filter((x) => x.length > 1).join(' '),
   ].filter((l) => l !== null).join('\n');
 }
 
@@ -1133,6 +1187,87 @@ async function viewCustomer(v, id) {
   };
 }
 
+// ---------- categories (owner): master data mapped onto products ----------
+async function viewCategories(v) {
+  if (!owner()) throw new Error(t('err_owner_only'));
+  S.cats = await api('/api/categories');
+  const q = query();
+  const c = q.edit === 'new' ? { active: 1, sort: 0, parent_id: q.parent ? Number(q.parent) : null } : q.edit ? catById(q.edit) : null;
+  const s = S.settings;
+  const tops = S.cats.filter((x) => !x.parent_id);
+  const row = (x) => `<tr class="link" data-href="#/categories?edit=${x.id}">
+    <td>${x.parent_id ? '<span class="muted">└</span> ' : ''}${x.parent_id ? esc(x.name) : `<b>${esc(x.name)}</b>`} ${x.active ? '' : `<span class="badge">${esc(t('archived'))}</span>`}</td>
+    <td class="small">${esc(x.name_en || '')}</td>
+    <td class="num"><a href="#/products?cat=${x.id}" onclick="event.stopPropagation()">${x.products}</a></td>
+    <td class="num small">${x.retail_margin_pct != null ? x.retail_margin_pct + '%' : '–'} · ${x.wholesale_markup != null ? '×' + x.wholesale_markup : '–'}</td>
+    <td>${!x.parent_id ? `<a class="btn sm ghost" href="#/categories?edit=new&parent=${x.id}" onclick="event.stopPropagation()">+ ${esc(t('sub_category'))}</a>` : ''}</td></tr>`;
+  const form = c ? `<form id="cf" class="card stack">
+    <h2>${esc(c.id ? t('edit_category') + ': ' + c.name : t('new_category'))}</h2>
+    <div class="fields">
+      ${field('name', t('name_km'), c.name, 'required')}
+      ${field('name_en', t('name_en'), c.name_en)}
+      <div><label>${esc(t('parent_category'))}</label>${c.children ? `<p class="hint">${esc(t('has_sub_categories'))}</p><input type="hidden" name="parent_id" value="">`
+        : `<select name="parent_id"><option value="">${esc(t('top_level'))}</option>${tops.filter((x) => x.id !== c.id).map((x) => opt(x.id, catName(x), c.parent_id)).join('')}</select>`}</div>
+      ${field('retail_margin_pct', t('set_retail_margin_pct'), c.retail_margin_pct ?? '', `type="number" step="1" min="0" max="95" placeholder="${esc(s.retail_margin_pct)}"`)}
+      ${field('wholesale_markup', t('set_wholesale_markup'), c.wholesale_markup ?? '', `type="number" step="0.05" min="0" placeholder="${esc(s.wholesale_markup)}"`)}
+      ${field('sort', t('sort_order'), c.sort ?? 0, 'type="number" step="1"')}
+    </div>
+    <p class="hint">${esc(t('category_margin_help'))}</p>
+    <div class="row"><button class="btn primary">${esc(t('save'))}</button><a class="btn ghost" href="#/categories">${esc(t('cancel'))}</a>
+      ${c.id ? `<span class="grow"></span><button type="button" class="btn sm" id="arch">${esc(t(c.active ? 'archive' : 'restore'))}</button><button type="button" class="btn danger sm" id="del">${esc(t('delete'))}</button>` : ''}</div>
+  </form>` : '';
+  v.innerHTML = `<div class="stack">
+    <div class="spread"><h1>${esc(t('categories'))} <span class="muted small">${S.cats.length}</span></h1>
+      <div class="row"><a class="btn ghost" href="#/settings">← ${esc(t('nav_settings'))}</a><a class="btn primary" href="#/categories?edit=new">+ ${esc(t('new_category'))}</a></div></div>
+    <p class="hint">${esc(t('categories_page_help'))}</p>
+    ${form}
+    <div class="card" style="padding:0">${S.cats.length ? `<div class="table-wrap"><table>
+      <tr><th>${esc(t('name'))}</th><th>English</th><th class="num">${esc(t('nav_products'))}</th><th class="num">${esc(t('margin_markup'))}</th><th></th></tr>
+      ${tops.flatMap((x) => [x, ...S.cats.filter((k) => k.parent_id === x.id)]).map(row).join('')}</table></div>`
+      : `<p class="muted" style="padding:1rem">${esc(t('categories_empty'))}</p>`}</div>
+  </div>`;
+  bindRowLinks(v);
+  const f = $('#cf');
+  if (!f) return;
+  const done = async () => { S.cats = await api('/api/categories'); S.products = null; toast(t('saved')); go('#/categories'); };
+  f.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      await api('/api/categories' + (c.id ? '/' + c.id : ''), { method: c.id ? 'PATCH' : 'POST', body: formData(f) });
+      await done();
+    } catch (err) { toast(err.message, true); }
+  };
+  if (!c.id) return f.name.focus();
+  $('#arch').onclick = async () => {
+    try { await api('/api/categories/' + c.id, { method: 'PATCH', body: { active: !c.active } }); await done(); } catch (err) { toast(err.message, true); }
+  };
+  $('#del').onclick = async () => {
+    if (c.children) return toast(t('err_has_children'), true);
+    if (!c.products) {
+      if (!confirm(t('confirm_delete'))) return;
+      try { await api('/api/categories/' + c.id, { method: 'DELETE' }); await done(); } catch (err) { toast(err.message, true); }
+      return;
+    }
+    // In use: move its products to another category first.
+    const dlg = document.createElement('dialog');
+    dlg.innerHTML = `<form method="dialog" class="stack">
+      <h2>${esc(t('delete'))}: ${esc(c.name)}</h2>
+      <p class="small">${esc(t('move_products_help').replace('{n}', c.products))}</p>
+      <div><label>${esc(t('move_products_to'))}</label><select name="to">${catOptions('', (x) => x.active && x.id !== c.id)}</select></div>
+      <div class="row"><button class="btn danger" value="ok">${esc(t('move_and_delete'))}</button><button class="btn ghost" value="cancel" formnovalidate>${esc(t('cancel'))}</button></div>
+    </form>`;
+    document.body.append(dlg);
+    dlg.onclose = async () => {
+      const to = $('select', dlg).value;
+      const go2 = dlg.returnValue === 'ok';
+      dlg.remove();
+      if (!go2 || !to) return;
+      try { await api(`/api/categories/${c.id}?move_to=${to}`, { method: 'DELETE' }); await done(); } catch (err) { toast(err.message, true); }
+    };
+    dlg.showModal();
+  };
+}
+
 // ---------- settings ----------
 async function viewSettings(v) {
   const pw = `<form id="pwf" class="card"><h2>${esc(t('change_password'))}</h2><div class="fields">
@@ -1167,12 +1302,9 @@ async function viewSettings(v) {
         <button class="btn sm dark" id="tgtest" ${tg.token && tg.chat_id ? '' : 'disabled'}>${esc(t('tg_test'))}</button></div>
       <div id="tgchats" style="margin-top:.5rem"></div>
     </div>
-    <div class="card"><h2>${esc(t('categories'))}</h2><p class="hint">${esc(t('categories_help'))}</p>
-      <div class="table-wrap"><table id="ct"><tr><th>${esc(t('name'))}</th><th>${esc(t('set_retail_margin_pct'))}</th><th>${esc(t('set_wholesale_markup'))}</th><th></th></tr>
-      ${[...S.cats, {}].map((c) => `<tr data-id="${c.id || ''}"><td><input name="name" value="${esc(c.name || '')}" placeholder="${c.id ? '' : '+ ' + esc(t('new_category'))}"></td>
-        <td><input name="retail_margin_pct" type="number" step="1" value="${esc(c.retail_margin_pct ?? '')}" placeholder="${s.retail_margin_pct}"></td>
-        <td><input name="wholesale_markup" type="number" step="0.05" value="${esc(c.wholesale_markup ?? '')}" placeholder="${s.wholesale_markup}"></td>
-        <td><button class="btn sm" data-savecat>${esc(t('save'))}</button></td></tr>`).join('')}</table></div></div>
+    <div class="card"><div class="spread"><h2>${esc(t('categories'))}</h2><a class="btn sm dark" href="#/categories">${esc(t('manage'))}</a></div>
+      <p class="hint">${esc(t('categories_help'))}</p>
+      <p class="small">${catOrdered().filter((c) => !c.parent_id).map((c) => esc(catName(c))).join(' · ') || esc(t('categories_empty'))}</p></div>
 
     <div class="card"><h2>${esc(t('suppliers'))}</h2>
       <div class="table-wrap"><table id="supt"><tr><th>${esc(t('name'))}</th><th>${esc(t('platform'))}</th><th>${esc(t('link'))}</th><th>${esc(t('contact'))}</th><th></th></tr>
@@ -1202,11 +1334,6 @@ async function viewSettings(v) {
     try { S.settings = await api('/api/settings', { method: 'PUT', body: d }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
   };
   const rowData = (tr) => Object.fromEntries($$('input', tr).map((i) => [i.name, i.value]));
-  $$('[data-savecat]').forEach((b) => (b.onclick = async () => {
-    const tr = b.closest('tr'), d = rowData(tr);
-    if (!d.name) return;
-    try { await api('/api/categories' + (tr.dataset.id ? '/' + tr.dataset.id : ''), { method: tr.dataset.id ? 'PATCH' : 'POST', body: d }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
-  }));
   $$('[data-savesup]').forEach((b) => (b.onclick = async () => {
     const tr = b.closest('tr'), d = rowData(tr);
     if (!d.name) return;
@@ -1435,7 +1562,7 @@ async function moneyPnl(mv, q) {
       <div class="card stat"><div class="label">${esc(t('gross_profit'))}</div><div class="value">${money(r.rows[0].gross_profit)}</div><div class="sub">${r.rows[0].orders} ${esc(t('orders_unit'))}</div></div>
       <div class="card stat"><div class="label">${esc(t('expenses_total'))}</div><div class="value">${money(r.rows[0].expenses_total)}</div></div>
       <div class="card stat"><div class="label">${esc(t('cash_in_month'))}</div><div class="value">${money(cashTotal)}</div>
-        <div class="sub">${Object.entries(cash).map(([k, a]) => `${esc(t(k === 'cod_fees' ? 'courier_fees' : 'pay_' + k))} ${money(a)}`).join(' · ')}</div></div>
+        <div class="sub">${Object.entries(cash).map(([k, a]) => `${esc(t(k === 'cod_fees' ? 'courier_fees' : k === 'refunds' ? 'refunds' : 'pay_' + k))} ${money(a)}`).join(' · ')}</div></div>
     </div>
     <div class="card" style="padding:0"><h2 style="padding:1rem 1rem 0">${esc(t('pnl_title'))}</h2><div class="table-wrap"><table>
       <tr><th></th>${r.rows.map((m) => `<th class="num">${esc(m.month)}</th>`).join('')}</tr>
@@ -1490,11 +1617,11 @@ async function viewPriceList(v) {
   const q = query();
   const tier = q.tier === 'wholesale' ? 'wholesale' : 'retail';
   const cat = q.cat || '';
-  const products = (await loadProducts(true)).filter((p) => (!cat || String(p.category_id) === cat) && p.variants.some((x) => x.active));
+  const products = (await loadProducts(true)).filter((p) => inCat(p.category_id, cat) && p.variants.some((x) => x.active));
   const priceOf = (x) => (tier === 'wholesale' && x.wholesale_price > 0 ? x.wholesale_price : x.retail_price);
   const avail = (x) => (x.stock > 0 ? t('available') : x.incoming > 0 ? t('preorder_eta').replace('{d}', x.next_eta || '…') : t('out_of_stock'));
   const href = (o) => '#/pricelist?' + new URLSearchParams({ tier, cat, ...o });
-  const shop = S.settings.shop_name || 'PY Store';
+  const shop = shopName();
   const text = () => [
     `${shop} · ${t(tier === 'wholesale' ? 'price_list_wholesale' : 'price_list_retail')} · ${todayYMD()}`,
     tier === 'wholesale' ? t('min_qty_line').replace('{n}', S.settings.wholesale_min_qty) : null,
@@ -1511,7 +1638,7 @@ async function viewPriceList(v) {
       <div class="row"><button class="btn" id="copy">${esc(t('copy_text'))}</button><button class="btn dark" id="print">${esc(t('print'))}</button></div></div>
     <div class="row noprint">
       <div class="chips">${['retail', 'wholesale'].map((k) => `<a class="chip ${tier === k ? 'on' : ''}" href="${href({ tier: k })}">${esc(t('tier_' + k))}</a>`).join('')}</div>
-      <select id="cat" style="width:auto"><option value="">${esc(t('all_categories'))}</option>${S.cats.map((c) => opt(c.id, c.name, cat)).join('')}</select>
+      <select id="cat" style="width:auto"><option value="">${esc(t('all_categories'))}</option>${catOptions(cat, (c) => c.active || String(c.id) === cat)}</select>
     </div>
     <div class="card">
       <div class="spread"><div><h2 style="margin:0">${esc(shop)}</h2><div class="muted small">${esc(t(tier === 'wholesale' ? 'price_list_wholesale' : 'price_list_retail'))} · ${esc(todayYMD())}</div></div>
@@ -1554,7 +1681,7 @@ async function viewInvoice(v, id) {
     </div>
     <article class="doc card" lang="${lang}">
       <div class="spread" style="align-items:flex-start">
-        <div><div class="doc-shop">${esc(s.shop_name || 'PY Store')}</div>
+        <div><div class="doc-shop">${esc(shopName())}</div>
           <div class="small">${esc(s.shop_address || '')}</div><div class="small num">${esc(s.shop_phone || '')}</div></div>
         <div class="right"><div class="doc-title">${esc(title)}</div>
           <div class="small">${esc(T('doc_no'))}: <b class="num">${esc(o.code)}</b></div><div class="small">${esc(T('date'))}: <span class="num">${day}</span></div></div>
@@ -1595,7 +1722,7 @@ async function viewLabels(v) {
     ${list.length ? `<div class="labels">${list.map((o) => {
       const due = r2(o.total - o.paid_amount);
       return `<label class="lbl"><input type="checkbox" class="noprint" checked>
-        <div class="lbl-from">${esc(T('label_from'))}: ${esc(s.shop_name || 'PY Store')} · <span class="num">${esc(s.shop_phone || '')}</span></div>
+        <div class="lbl-from">${esc(T('label_from'))}: ${esc(shopName())} · <span class="num">${esc(s.shop_phone || '')}</span></div>
         <div class="lbl-to">${esc(o.customer_name || '')}</div>
         <div class="lbl-phone num">${esc(o.phone || '')}</div>
         <div class="lbl-addr">${esc([o.address, o.province].filter(Boolean).join(', '))}</div>
@@ -1625,6 +1752,7 @@ const ROUTES = [
   [/^\/customers$/, viewCustomers],
   [/^\/customers\/(\d+)$/, viewCustomer],
   [/^\/settings$/, viewSettings],
+  [/^\/categories$/, viewCategories],
   [/^\/money$/, viewMoney],
   [/^\/pricelist$/, viewPriceList],
   [/^\/orders\/(\d+)\/invoice$/, viewInvoice],

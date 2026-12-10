@@ -7,9 +7,11 @@
     "db:migrate": "wrangler d1 migrations apply py-store --remote",
     "deploy": "wrangler d1 migrations apply py-store --remote && wrangler deploy",
     "test": "node --test test/*.test.js",
-    "backup": "node scripts/backup.mjs"
+    "backup": "node scripts/backup.mjs",
+    "test:acceptance": "node test/acceptance/run.mjs"
   },
   "devDependencies": {
+    "playwright": "^1.49.1",
     "wrangler": "^4.148.0"
   }
 }

@@ -24,6 +24,7 @@ management app and its backlog. It is separate from PY Digital (the rest of `P W
 - **Never commit.** The user commits. No personal names or phone numbers in code or commits.
 - **Never include Claude in a commit or PR:** no `Co-Authored-By: Claude`, no "Generated with Claude Code", no AI attribution of any kind.
 - Keep the backlog in step with the work: `set` status when starting/finishing, `tick` sub-tasks, `log` what changed.
+- The shop's name, header, titles and hashtag come from the `shop_name` setting; don't hard-code a brand.
 - Schema changes go in a **new** numbered migration (`0002_….sql`); never edit an applied one.
 
 ## Develop
@@ -33,6 +34,7 @@ Live: **https://store.pydigital.dev** (D1 `py-store` and R2 `py-store-photos`, b
 ```
 cd app && npm install && npm run dev      # http://localhost:8787 (local D1 + R2, data kept in .wrangler/)
 npm test                                   # landed cost, phone numbers, translation parity
+npm run test:acceptance                    # whole shop day on a fresh DB + every screen (port 8790, fake Telegram); run before each deploy
 npm run backup -- --local                  # export the database to backups/ (without --local: the live one)
 ```
 

@@ -39,11 +39,17 @@ function render() {
     safeUrl(s.telegram) ? `<a class="btn sm" href="${esc(s.telegram)}" target="_blank" rel="noopener">Telegram</a>` : '',
     s.phone ? `<a class="btn sm" href="tel:${esc(s.phone.replace(/\s/g, ''))}">${esc(t('call'))} ${esc(s.phone)}</a>` : '',
   ].join('');
-  const list = D.products.filter((p) => (!cat || String(p.category_id) === cat) &&
+  // Top categories as chips; a chip also shows its sub-categories' products.
+  const catOf = (id) => D.categories.find((c) => c.id === id);
+  const topOf = (id) => { const c = catOf(id); return c ? (c.parent_id && catOf(c.parent_id) ? c.parent_id : c.id) : null; };
+  const used = new Set(D.products.map((p) => topOf(p.category_id)).filter(Boolean));
+  const chips = D.categories.filter((c) => !c.parent_id && used.has(c.id));
+  const cname = (c) => (lang === 'en' && c.name_en ? c.name_en : c.name);
+  const list = D.products.filter((p) => (!cat || String(topOf(p.category_id)) === cat) &&
     (!q || [p.name_km, p.name_en, ...p.variants.map((v) => v.option)].some((x) => String(x || '').toLowerCase().includes(q))));
   $('#shop').innerHTML = `
     <input id="q" placeholder="${esc(t('search'))}" value="${esc(q)}">
-    ${D.categories.length ? `<div class="chips">${[{ id: '', name: t('all') }, ...D.categories].map((c) => `<span class="chip ${String(c.id) === cat ? 'on' : ''}" data-cat="${c.id}">${esc(c.name)}</span>`).join('')}</div>` : ''}
+    ${chips.length > 1 ? `<div class="chips">${[{ id: '', name: t('all') }, ...chips].map((c) => `<span class="chip ${String(c.id) === cat ? 'on' : ''}" data-cat="${c.id}">${esc(c.id ? cname(c) : c.name)}</span>`).join('')}</div>` : ''}
     ${list.length ? `<div class="pgrid">${list.map((p, i) => {
       const prices = p.variants.map((v) => v.price);
       const min = Math.min(...prices), max = Math.max(...prices);
