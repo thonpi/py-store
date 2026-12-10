@@ -276,7 +276,7 @@
       "priority": "High",
       "owner": "You",
       "title": "Deploy to Cloudflare (private URL)",
-      "description": "Live at https://store.pydigital.dev (custom domain, workers.dev off). D1 py-store (APAC, migrations 0001-0005), R2 py-store-photos (APAC), cron 08:00 digest, TELEGRAM_BOT_TOKEN secret, owner created, Telegram chat connected. Login CPU checked on the free plan. Later deploys: npm run db:migrate (if a new migration) then npm run deploy, after asking the user.",
+      "description": "Live at https://store.pydigital.dev (custom domain, workers.dev off). D1 py-store (APAC, migrations 0001-0006), R2 py-store-photos (APAC), cron 08:00 digest, TELEGRAM_BOT_TOKEN secret, owner created, Telegram chat connected. Login CPU checked on the free plan. Later deploys: npm run db:migrate (if a new migration) then npm run deploy, after asking the user.",
       "depends_on": [
         "PYS-9"
       ],
@@ -878,6 +878,10 @@
     {
       "date": "2026-12-10",
       "text": "Built PYS-28 refunds, PYS-29 categories as master data, PYS-30 acceptance tests in repo (npm run test:acceptance: 125 API + 92 screen checks). Header/login/titles/hashtag now follow the shop_name setting (brand stays PY Store - ហាង ភីវ៉ាយ). Live needs migration 0006 + deploy (ask first)."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "Deployed PYS-27..30 to store.pydigital.dev (version f6119b37): migration 0006 applied live, backup taken before (backups/py-store-2026-12-10-predeploy.sql). Acceptance 125 + 92 checks passed before deploy."
     }
   ]
 }

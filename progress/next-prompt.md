@@ -5,7 +5,7 @@ Resume PY Store (folder: P Work/PY-Store).
 ## Where things stand
 - **Live:** https://store.pydigital.dev, deployed 2026-12-10.
   - D1 `py-store` and R2 `py-store-photos`, both APAC
-  - migrations 0001–0005 applied
+  - migrations 0001–0006 applied
   - owner account created
   - Telegram bot secret set and chat connected; 08:00 summary cron active
   - first live backup: `app/backups/py-store-2026-12-10.sql` (kept out of git)
@@ -21,7 +21,7 @@ Resume PY Store (folder: P Work/PY-Store).
 
 ## Next items, in order
 1. **PYS-9, user review:** the user runs the live app. Fix what comes in through `/defect` and `/change`, and move In Review items to Done as they're accepted.
-2. **PYS-28 refunds, PYS-29 categories, PYS-30 acceptance tests:** built and In Review. Not live yet: the live site needs migration 0006 and a deploy (ask the user first). Run `npm run test:acceptance` before deploying.
+2. **PYS-28 refunds, PYS-29 categories, PYS-30 acceptance tests:** built and In Review. Live since 2026-12-10 (migration 0006 applied). Run `npm run test:acceptance` before deploying.
 3. **Every deploy, after asking the user:** `npm run db:migrate` (only if there's a new migration), `npm run deploy`, then `npm run backup`.
 
 ## Waiting on the user
