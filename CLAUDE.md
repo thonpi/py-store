@@ -27,6 +27,9 @@ management app and its backlog. It is separate from PY Digital (the rest of `P W
 - Schema changes go in a **new** numbered migration (`0002_….sql`); never edit an applied one.
 
 ## Develop
+Live: **https://store.pydigital.dev** (D1 `py-store` and R2 `py-store-photos`, both APAC). After asking the user:
+`npm run db:migrate` (only when there is a new migration), then `npm run deploy`, then `npm run backup`.
+
 ```
 cd app && npm install && npm run dev      # http://localhost:8787 (local D1 + R2, data kept in .wrangler/)
 npm test                                   # landed cost, phone numbers, translation parity

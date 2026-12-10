@@ -272,34 +272,38 @@
       "key": "PYS-10",
       "epic": "P1",
       "type": "story",
-      "status": "Blocked",
+      "status": "Done",
       "priority": "High",
       "owner": "You",
       "title": "Deploy to Cloudflare (private URL)",
-      "description": "Blocked on you: wrangler is not logged in on this Mac. Steps: `npx wrangler login` → `npx wrangler d1 create py-store` (copy the id into wrangler.jsonc) → `npx wrangler r2 bucket create py-store-photos` → `npm run deploy`. Claude asks before each outward step.",
+      "description": "Live at https://store.pydigital.dev (custom domain, workers.dev off). D1 py-store (APAC, migrations 0001-0005), R2 py-store-photos (APAC), cron 08:00 digest, TELEGRAM_BOT_TOKEN secret, owner created, Telegram chat connected. Login CPU checked on the free plan. Later deploys: npm run db:migrate (if a new migration) then npm run deploy, after asking the user.",
       "depends_on": [
         "PYS-9"
       ],
       "subtasks": [
         {
           "title": "wrangler login (you)",
-          "done": false
+          "done": true
         },
         {
           "title": "Create D1 database + R2 bucket",
-          "done": false
+          "done": true
         },
         {
           "title": "Deploy, then create the owner account on the live URL",
-          "done": false
+          "done": true
         },
         {
           "title": "Telegram: create bot with @BotFather, store token as secret TELEGRAM_BOT_TOKEN (optional)",
-          "done": false
+          "done": true
         },
         {
           "title": "Optional: custom domain (e.g. store.pydigital.dev)",
-          "done": false
+          "done": true
+        },
+        {
+          "title": "First live backup (backups/py-store-2026-12-10.sql)",
+          "done": true
         }
       ]
     },
@@ -763,6 +767,10 @@
     {
       "date": "2026-12-10",
       "text": "PYS-27 built: per-staff permissions (7 switches, defaults = previous behaviour), enforced in the Worker. 37 API checks + click-through km/en pass. Bugs caught: stock Adjust button not wired for staff; permission label wrapping. Needs remote migration 0005 at deploy."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "Deployed (PYS-10): live at store.pydigital.dev; D1 + R2 in APAC, migrations 0001-0005, Telegram connected, first live backup taken."
     }
   ]
 }

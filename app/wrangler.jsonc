@@ -6,6 +6,9 @@
   "compatibility_date": "2026-09-01",
   // Not indexed by anyone: this is a private tool behind a login.
   "preview_urls": false,
+  // Live only at the shop's own address; no spare *.workers.dev URL.
+  "workers_dev": false,
+  "routes": [{ "pattern": "store.pydigital.dev", "custom_domain": true }],
   "assets": {
     "directory": "./public",
     "binding": "ASSETS",
@@ -17,8 +20,7 @@
     {
       "binding": "DB",
       "database_name": "py-store",
-      // Replace with the id printed by `npx wrangler d1 create py-store` before the first deploy.
-      "database_id": "00000000-0000-0000-0000-000000000000",
+      "database_id": "09f47745-f6ec-4c51-a04c-22991a553f2b",
       "migrations_dir": "migrations"
     }
   ],

@@ -15,12 +15,12 @@ Resume PY Store (folder: P Work/PY-Store).
   - login: owner / secret123
   - the catalogue is switched on, with test links and a test photo
   - to start fresh: stop the server and delete `app/.wrangler/` (only with the user's OK)
-- **Before deploying:** `wrangler.jsonc` still has a placeholder D1 `database_id` (`00000000-…`). Replace it after `wrangler d1 create py-store`.
+- **Live:** https://store.pydigital.dev, deployed 2026-12-10. Owner created; Telegram connected.
 - Nothing has been committed or deployed.
 
 ## Next items, in order
 1. **PYS-9, user review:** the user tries the app locally (`cd app && npm run dev`). Fix whatever comes in through `/defect` and `/change`, and move items from In Review to Done once accepted.
-2. **PYS-10, deploy (Blocked):** waits on the user running `npx wrangler login` and pointing store.pydigital.dev (Q2) at the app. Then, **after asking**:
+2. **PYS-10, deploy: DONE 2026-12-10** (live at https://store.pydigital.dev). Old notes: waits on the user running `npx wrangler login` and pointing store.pydigital.dev (Q2) at the app. Then, **after asking**:
    - create the D1 database and the R2 bucket
    - set `database_id`
    - run the remote migrations
