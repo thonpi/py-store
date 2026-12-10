@@ -1,0 +1,28 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "py-store",
+  "main": "./worker/index.js",
+  // Must not be ahead of the installed wrangler's runtime.
+  "compatibility_date": "2026-09-01",
+  // Not indexed by anyone: this is a private tool behind a login.
+  "preview_urls": false,
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "not_found_handling": "single-page-application",
+    // Only the API and photos run the script; everything else is a static file.
+    "run_worker_first": ["/api/*", "/photo/*", "/pub/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "py-store",
+      // Replace with the id printed by `npx wrangler d1 create py-store` before the first deploy.
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "r2_buckets": [{ "binding": "PHOTOS", "bucket_name": "py-store-photos" }],
+  // Morning Telegram summary at 08:00 Phnom Penh time (01:00 UTC). Sends nothing until TELEGRAM_BOT_TOKEN is set.
+  "triggers": { "crons": ["0 1 * * *"] }
+}

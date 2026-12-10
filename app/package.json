@@ -1,0 +1,15 @@
+{
+  "name": "py-store",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler d1 migrations apply py-store --local && wrangler dev",
+    "db:migrate": "wrangler d1 migrations apply py-store --remote",
+    "deploy": "wrangler d1 migrations apply py-store --remote && wrangler deploy",
+    "test": "node --test test/*.test.js",
+    "backup": "node scripts/backup.mjs"
+  },
+  "devDependencies": {
+    "wrangler": "^4.148.0"
+  }
+}

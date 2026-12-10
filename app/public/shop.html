@@ -1,0 +1,39 @@
+<!DOCTYPE html>
+<html lang="km">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#121A2E">
+  <title>PY Store - ហាង ភីវ៉ាយ</title>
+  <meta name="description" content="ទំនិញល្អ តម្លៃសមរម្យ ពី PY Store - ហាង ភីវ៉ាយ">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&family=Kantumruy+Pro:wght@400;600;700&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/style.css">
+  <style>
+    .shop-head { background: var(--ink); color: #fff; padding: 1.25rem 1rem; }
+    .shop-head h1 { font-size: 1.4rem; margin: 0; }
+    .shop-head h1 b { color: var(--coral); }
+    .shop-wrap { max-width: 1100px; margin: 0 auto; padding: 1rem; }
+    .pgrid { display: grid; gap: .9rem; grid-template-columns: repeat(auto-fill, minmax(165px, 1fr)); }
+    .pcard { background: #fff; border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; display: flex; flex-direction: column; }
+    .pcard img, .pcard .noimg { width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--paper); display: grid; place-items: center; color: var(--muted); }
+    .pcard .body { padding: .7rem; display: flex; flex-direction: column; gap: .35rem; flex: 1; }
+    .pcard .price { font-weight: 800; color: var(--coral-d); font-family: Inter, sans-serif; }
+    .vline { display: flex; justify-content: space-between; gap: .4rem; font-size: .82rem; }
+    .pcard .btn { margin-top: auto; }
+    .contact { display: flex; gap: .5rem; flex-wrap: wrap; margin-top: .6rem; }
+    .contact a { color: #fff; border-color: #fff; background: transparent; }
+  </style>
+</head>
+<body>
+  <header class="shop-head"><div class="shop-wrap" style="padding:0">
+    <div class="spread"><h1 id="shopname"><b>PY</b> Store</h1><button id="lang" class="btn sm" style="background:transparent;color:#fff;border-color:#fff">EN</button></div>
+    <div class="contact" id="contact"></div>
+  </div></header>
+  <main class="shop-wrap stack" id="shop"><p class="muted">…</p></main>
+  <div id="toast" role="status" aria-live="polite"></div>
+  <script type="module" src="/shop.js"></script>
+</body>
+</html>

@@ -1,0 +1,1354 @@
+// PY Store: API Worker. Static files in ../public are served by the assets binding;
+// only /api/* and /photo/* reach this script (see wrangler.jsonc run_worker_first).
+
+class HttpError extends Error {
+  constructor(status, message, extra) {
+    super(message);
+    this.status = status;
+    this.extra = extra;
+  }
+}
+
+const json = (data, status = 200, headers = {}) =>
+  new Response(JSON.stringify(data), {
+    status,
+    headers: { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store', ...headers },
+  });
+
+const r2 = (x) => Math.round((Number(x) || 0) * 100) / 100;
+const r4 = (x) => Math.round((Number(x) || 0) * 10000) / 10000;
+const num = (x, d = 0) => (x === '' || x === null || x === undefined || isNaN(Number(x)) ? d : Number(x));
+const int = (x, d = 0) => Math.trunc(num(x, d));
+const str = (x) => (x === undefined || x === null ? null : String(x).trim() || null);
+const sum = (a) => a.reduce((s, x) => s + x, 0);
+
+const LOGIN_MAX_FAILS = 10;
+const OPEN_PURCHASE = ['ordered', 'warehouse', 'shipping'];
+const ORDER_STATUSES = ['new', 'confirmed', 'packed', 'shipped', 'delivered', 'paid', 'returned', 'cancelled'];
+const CLOSED_ORDER = ['returned', 'cancelled'];
+const NUMERIC_SETTINGS = ['cny_rate', 'khr_rate', 'agent_fee_pct', 'retail_margin_pct', 'wholesale_markup',
+  'wholesale_min_qty', 'min_margin_pct', 'low_stock', 'lead_time_days'];
+
+// Cambodian phone numbers: keep digits, turn +855 / 855 into a leading 0.
+export function normPhone(p) {
+  let d = String(p || '').replace(/\D/g, '');
+  if (d.startsWith('855')) d = '0' + d.slice(3);
+  if (d && !d.startsWith('0')) d = '0' + d;
+  return d;
+}
+
+// ---------- auth ----------
+const hex = (buf) => [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('');
+const unhex = (h) => new Uint8Array(h.match(/../g).map((x) => parseInt(x, 16)));
+
+async function hashPassword(password, saltHex) {
+  const salt = saltHex ? unhex(saltHex) : crypto.getRandomValues(new Uint8Array(16));
+  const key = await crypto.subtle.importKey('raw', new TextEncoder().encode(password), 'PBKDF2', false, ['deriveBits']);
+  const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 100000 }, key, 256);
+  return { hash: hex(bits), salt: hex(salt) };
+}
+
+function sameString(a, b) {
+  if (a.length !== b.length) return false;
+  let x = 0;
+  for (let i = 0; i < a.length; i++) x |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  return x === 0;
+}
+
+function getCookie(req, name) {
+  const c = req.headers.get('cookie') || '';
+  const m = c.match(new RegExp('(?:^|;\\s*)' + name + '=([^;]+)'));
+  return m ? m[1] : null;
+}
+
+function sessionCookie(req, token, maxAge) {
+  const secure = new URL(req.url).protocol === 'https:' ? '; Secure' : '';
+  return `pys=${token}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure}`;
+}
+
+// What staff may do, and whether each is on for a new staff account (1) or off (0).
+// The owner can do everything. No permission ever shows staff cost, supplier, purchases or profit.
+export const PERMS = { order_price: 1, order_cancel: 1, preorder: 1, customer_payment: 1, stock_adjust: 0, expense_add: 0, cod_settle: 0 };
+
+export function permsOf(u) {
+  if (u.role === 'owner') return Object.keys(PERMS);
+  let set = null;
+  try { set = JSON.parse(u.perms); } catch { /* not set yet */ }
+  if (!Array.isArray(set)) set = Object.keys(PERMS).filter((k) => PERMS[k]);
+  return Object.keys(PERMS).filter((k) => set.includes(k));
+}
+
+const can = (user, perm) => user.role === 'owner' || user.perms.includes(perm);
+const needPerm = (user, perm) => { if (!can(user, perm)) throw new HttpError(403, 'no_permission', { perm }); };
+
+async function currentUser(req, env) {
+  const token = getCookie(req, 'pys');
+  if (!token) return null;
+  const u = await env.DB.prepare(
+    `SELECT u.id, u.name, u.username, u.role, u.perms FROM sessions s JOIN users u ON u.id = s.user_id
+     WHERE s.token = ? AND s.expires_at > datetime('now') AND u.active = 1`
+  ).bind(token).first();
+  return u && { ...u, perms: permsOf(u) };
+}
+
+async function startSession(req, env, userId) {
+  const token = hex(crypto.getRandomValues(new Uint8Array(32)));
+  await env.DB.batch([
+    env.DB.prepare(`DELETE FROM sessions WHERE expires_at <= datetime('now')`),
+    env.DB.prepare(`INSERT INTO sessions (token, user_id, expires_at) VALUES (?, ?, datetime('now', '+30 days'))`).bind(token, userId),
+  ]);
+  return sessionCookie(req, token, 60 * 60 * 24 * 30);
+}
+
+// ---------- shared queries ----------
+async function getSettings(env) {
+  const { results } = await env.DB.prepare('SELECT key, value FROM settings').all();
+  const s = {};
+  for (const r of results) s[r.key] = NUMERIC_SETTINGS.includes(r.key) ? Number(r.value) : r.value;
+  return s;
+}
+
+// Every active variant with stock, incoming (open purchases), next ETA and units sold in the last 30 days.
+const VARIANT_STATS_SQL = `
+  SELECT v.*, p.name_km, p.name_en, p.photo_key, p.category_id, p.active AS product_active,
+    COALESCE(s.stock, 0) AS stock, COALESCE(i.incoming, 0) AS incoming, i.next_eta,
+    COALESCE(d.sold_30, 0) AS sold_30,
+    (SELECT unit_cny FROM purchase_items WHERE variant_id = v.id ORDER BY id DESC LIMIT 1) AS last_cny
+  FROM variants v JOIN products p ON p.id = v.product_id
+  LEFT JOIN (SELECT variant_id, SUM(qty) AS stock FROM stock_movements GROUP BY variant_id) s ON s.variant_id = v.id
+  LEFT JOIN (SELECT pi.variant_id, SUM(pi.qty) AS incoming, MIN(pu.eta) AS next_eta
+             FROM purchase_items pi JOIN purchases pu ON pu.id = pi.purchase_id
+             WHERE pu.status IN ('ordered', 'warehouse', 'shipping') GROUP BY pi.variant_id) i ON i.variant_id = v.id
+  LEFT JOIN (SELECT oi.variant_id, SUM(oi.qty) AS sold_30 FROM order_items oi JOIN orders o ON o.id = oi.order_id
+             WHERE o.status NOT IN ('cancelled', 'returned') AND o.created_at >= datetime('now', '-30 days')
+             GROUP BY oi.variant_id) d ON d.variant_id = v.id`;
+
+const todayPP = () => new Date(Date.now() + 7 * 3600e3).toISOString().slice(0, 10); // Phnom Penh date
+const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400e3).toISOString().slice(0, 10);
+
+// Adds forecast fields: forecast = stock + incoming; days_left at the last-30-day sales speed;
+// runs_out_before_eta when stock is expected to hit zero before the next shipment lands.
+function withForecast(v, settings) {
+  const daily = v.sold_30 / 30;
+  const low = v.low_stock ?? settings.low_stock;
+  const out = { ...v, forecast: v.stock + v.incoming, daily: r2(daily), low_level: low, is_low: v.stock <= low };
+  if (daily > 0) {
+    out.days_left = Math.max(0, Math.floor(v.stock / daily));
+    out.runout_date = addDays(todayPP(), out.days_left);
+    out.runs_out_before_eta = v.incoming > 0 && v.next_eta ? out.runout_date < v.next_eta : false;
+  } else {
+    out.days_left = null;
+  }
+  return out;
+}
+
+function hideCost(v) {
+  const { cost, last_cny, ...rest } = v;
+  return rest;
+}
+
+async function stockOf(env, variantIds) {
+  if (!variantIds.length) return {};
+  const q = `SELECT v.id, v.cost, COALESCE((SELECT SUM(qty) FROM stock_movements m WHERE m.variant_id = v.id), 0) AS stock
+             FROM variants v WHERE v.id IN (${variantIds.map(() => '?').join(',')})`;
+  const { results } = await env.DB.prepare(q).bind(...variantIds).all();
+  return Object.fromEntries(results.map((r) => [r.id, r]));
+}
+
+// Weighted-average cost after receiving qty units at unitCost.
+function averageCost(onHand, oldCost, qty, unitCost) {
+  const on = Math.max(0, onHand);
+  if (!oldCost || on === 0) return unitCost;
+  return (on * oldCost + qty * unitCost) / (on + qty);
+}
+
+// Landed cost of each purchase line, in USD.
+// China side: (goods + share of China domestic shipping) x (1 + agent fee) / CNY rate.
+// Then the shipment's freight + other fees are shared by weight (or by goods value).
+// Per unit = line total / good units (received minus damaged, or ordered qty before receiving).
+export function computeLanded(p, items) {
+  const goods = items.map((i) => i.qty * i.unit_cny);
+  const goodsTotal = sum(goods);
+  const weights = items.map((i) => i.qty * (i.weight_g || 0));
+  const wTotal = sum(weights);
+  const feeFactor = 1 + (p.agent_fee_pct || 0) / 100;
+  const shared = (p.freight_usd || 0) + (p.other_fees_usd || 0);
+  const byWeight = p.alloc === 'weight' && wTotal > 0;
+  return items.map((it, k) => {
+    const domestic = goodsTotal > 0 ? (p.domestic_ship_cny || 0) * goods[k] / goodsTotal : 0;
+    const chinaUsd = ((goods[k] + domestic) * feeFactor) / p.cny_rate;
+    const share = byWeight ? weights[k] / wTotal : goodsTotal > 0 ? goods[k] / goodsTotal : 1 / items.length;
+    const freight = shared * share;
+    const total = chinaUsd + freight;
+    const goodQty = it.received_qty != null ? it.received_qty - (it.damaged_qty || 0) : it.qty;
+    return { ...it, china_usd: r2(chinaUsd), freight_usd: r2(freight), line_usd: r2(total), good_qty: goodQty,
+      landed_unit: goodQty > 0 ? r4(total / goodQty) : null };
+  });
+}
+
+// ---------- router ----------
+const routes = [];
+function route(method, pattern, handler, access = 'user') {
+  const keys = [];
+  const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => (keys.push(k), '([^/]+)')) + '$');
+  routes.push({ method, re, keys, handler, access });
+}
+
+async function body(req) {
+  try {
+    return await req.json();
+  } catch {
+    throw new HttpError(400, 'bad_json');
+  }
+}
+
+// ----- auth routes -----
+route('GET', '/api/me', async ({ env, user }) => {
+  const settings = await getSettings(env);
+  if (!user) {
+    const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+    return json({ user: null, needsSetup: n.n === 0, settings: { shop_name: settings.shop_name } });
+  }
+  return json({ user, settings });
+}, 'public');
+
+route('POST', '/api/setup', async ({ req, env }) => {
+  const n = await env.DB.prepare('SELECT COUNT(*) AS n FROM users').first();
+  if (n.n > 0) throw new HttpError(403, 'already_set_up');
+  const b = await body(req);
+  if (!str(b.name) || !str(b.username) || String(b.password || '').length < 8) throw new HttpError(400, 'password_short');
+  const { hash, salt } = await hashPassword(b.password);
+  const u = await env.DB.prepare(`INSERT INTO users (name, username, pass_hash, salt, role) VALUES (?, ?, ?, ?, 'owner') RETURNING id`)
+    .bind(str(b.name), str(b.username), hash, salt).first();
+  return json({ ok: true }, 200, { 'set-cookie': await startSession(req, env, u.id) });
+}, 'public');
+
+route('POST', '/api/login', async ({ req, env }) => {
+  const b = await body(req);
+  const username = String(b.username || '').trim();
+  // 10 wrong passwords for a username in 15 minutes locks it until the oldest of them is 15 minutes old.
+  const fails = await env.DB.prepare(`SELECT COUNT(*) AS n FROM login_failures WHERE username = ? AND created_at > datetime('now', '-15 minutes')`)
+    .bind(username).first();
+  if (fails.n >= LOGIN_MAX_FAILS) throw new HttpError(429, 'too_many_attempts');
+  const u = await env.DB.prepare('SELECT * FROM users WHERE username = ? AND active = 1').bind(username).first();
+  const check = await hashPassword(String(b.password || ''), u ? u.salt : '00'.repeat(16));
+  if (!u || !sameString(check.hash, u.pass_hash)) {
+    await env.DB.batch([
+      env.DB.prepare(`DELETE FROM login_failures WHERE created_at < datetime('now', '-1 day')`),
+      env.DB.prepare('INSERT INTO login_failures (username, ip) VALUES (?, ?)').bind(username, req.headers.get('cf-connecting-ip')),
+    ]);
+    throw new HttpError(401, 'bad_login');
+  }
+  await env.DB.prepare('DELETE FROM login_failures WHERE username = ?').bind(username).run();
+  return json({ ok: true }, 200, { 'set-cookie': await startSession(req, env, u.id) });
+}, 'public');
+
+route('POST', '/api/logout', async ({ req, env }) => {
+  const token = getCookie(req, 'pys');
+  if (token) await env.DB.prepare('DELETE FROM sessions WHERE token = ?').bind(token).run();
+  return json({ ok: true }, 200, { 'set-cookie': sessionCookie(req, '', 0) });
+}, 'public');
+
+route('POST', '/api/me/password', async ({ req, env, user }) => {
+  const b = await body(req);
+  const u = await env.DB.prepare('SELECT * FROM users WHERE id = ?').bind(user.id).first();
+  const check = await hashPassword(String(b.current || ''), u.salt);
+  if (!sameString(check.hash, u.pass_hash)) throw new HttpError(400, 'bad_password');
+  if (String(b.password || '').length < 8) throw new HttpError(400, 'password_short');
+  const { hash, salt } = await hashPassword(b.password);
+  await env.DB.prepare('UPDATE users SET pass_hash = ?, salt = ? WHERE id = ?').bind(hash, salt, user.id).run();
+  return json({ ok: true });
+});
+
+// ----- users (owner) -----
+route('GET', '/api/users', async ({ env }) => {
+  const { results } = await env.DB.prepare('SELECT id, name, username, role, active, perms, created_at FROM users ORDER BY id').all();
+  return json(results.map((u) => ({ ...u, perms: permsOf(u) })));
+}, 'owner');
+
+route('POST', '/api/users', async ({ req, env }) => {
+  const b = await body(req);
+  if (!str(b.name) || !str(b.username)) throw new HttpError(400, 'missing_fields');
+  if (String(b.password || '').length < 8) throw new HttpError(400, 'password_short');
+  const { hash, salt } = await hashPassword(b.password);
+  try {
+    await env.DB.prepare('INSERT INTO users (name, username, pass_hash, salt, role) VALUES (?, ?, ?, ?, ?)')
+      .bind(str(b.name), str(b.username), hash, salt, b.role === 'owner' ? 'owner' : 'staff').run();
+  } catch (e) {
+    if (String(e.message).includes('UNIQUE')) throw new HttpError(409, 'username_taken');
+    throw e;
+  }
+  return json({ ok: true });
+}, 'owner');
+
+route('PATCH', '/api/users/:id', async ({ req, env, user, params }) => {
+  const b = await body(req);
+  const id = int(params.id);
+  if (id === user.id && (b.active === false || b.active === 0 || b.role === 'staff')) throw new HttpError(400, 'cannot_demote_self');
+  const sets = [], vals = [];
+  if (b.name !== undefined) sets.push('name = ?'), vals.push(str(b.name));
+  if (b.role !== undefined) sets.push('role = ?'), vals.push(b.role === 'owner' ? 'owner' : 'staff');
+  if (b.active !== undefined) sets.push('active = ?'), vals.push(b.active ? 1 : 0);
+  if (b.perms !== undefined) {
+    if (!Array.isArray(b.perms)) throw new HttpError(400, 'bad_perms');
+    sets.push('perms = ?'), vals.push(JSON.stringify(Object.keys(PERMS).filter((k) => b.perms.includes(k))));
+  }
+  if (b.password) {
+    if (String(b.password).length < 8) throw new HttpError(400, 'password_short');
+    const { hash, salt } = await hashPassword(b.password);
+    sets.push('pass_hash = ?', 'salt = ?'), vals.push(hash, salt);
+  }
+  if (!sets.length) return json({ ok: true });
+  const stmts = [env.DB.prepare(`UPDATE users SET ${sets.join(', ')} WHERE id = ?`).bind(...vals, id)];
+  if (b.active === false || b.active === 0 || b.password) stmts.push(env.DB.prepare('DELETE FROM sessions WHERE user_id = ?').bind(id));
+  await env.DB.batch(stmts);
+  return json({ ok: true });
+}, 'owner');
+
+// ----- settings, categories, suppliers -----
+route('PUT', '/api/settings', async ({ req, env }) => {
+  const b = await body(req);
+  const allowed = ['shop_name', 'shop_phone', 'shop_address', 'shop_messenger', 'shop_telegram', 'catalog_enabled', 'telegram_chat_id', ...NUMERIC_SETTINGS];
+  const stmts = [];
+  for (const k of allowed) {
+    if (b[k] === undefined) continue;
+    const v = NUMERIC_SETTINGS.includes(k) ? String(num(b[k])) : String(b[k] ?? '');
+    if (k === 'cny_rate' || k === 'khr_rate') if (num(b[k]) <= 0) throw new HttpError(400, 'bad_rate');
+    // Links shown to the public must be web links.
+    if ((k === 'shop_messenger' || k === 'shop_telegram') && v && !/^https:\/\/[^\s<>"']+$/i.test(v)) throw new HttpError(400, 'bad_link');
+    stmts.push(env.DB.prepare('INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value').bind(k, v));
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+  return json(await getSettings(env));
+}, 'owner');
+
+route('GET', '/api/categories', async ({ env }) => {
+  const { results } = await env.DB.prepare('SELECT * FROM categories ORDER BY name').all();
+  return json(results);
+});
+route('POST', '/api/categories', async ({ req, env }) => {
+  const b = await body(req);
+  if (!str(b.name)) throw new HttpError(400, 'missing_fields');
+  await env.DB.prepare('INSERT INTO categories (name, retail_margin_pct, wholesale_markup) VALUES (?, ?, ?)')
+    .bind(str(b.name), b.retail_margin_pct === '' || b.retail_margin_pct == null ? null : num(b.retail_margin_pct),
+      b.wholesale_markup === '' || b.wholesale_markup == null ? null : num(b.wholesale_markup)).run();
+  return json({ ok: true });
+}, 'owner');
+route('PATCH', '/api/categories/:id', async ({ req, env, params }) => {
+  const b = await body(req);
+  await env.DB.prepare('UPDATE categories SET name = ?, retail_margin_pct = ?, wholesale_markup = ? WHERE id = ?')
+    .bind(str(b.name), b.retail_margin_pct === '' || b.retail_margin_pct == null ? null : num(b.retail_margin_pct),
+      b.wholesale_markup === '' || b.wholesale_markup == null ? null : num(b.wholesale_markup), int(params.id)).run();
+  return json({ ok: true });
+}, 'owner');
+
+route('GET', '/api/suppliers', async ({ env }) => {
+  const { results } = await env.DB.prepare('SELECT * FROM suppliers ORDER BY name').all();
+  return json(results);
+}, 'owner');
+route('POST', '/api/suppliers', async ({ req, env }) => {
+  const b = await body(req);
+  if (!str(b.name)) throw new HttpError(400, 'missing_fields');
+  const r = await env.DB.prepare('INSERT INTO suppliers (name, platform, url, contact, notes) VALUES (?, ?, ?, ?, ?) RETURNING id')
+    .bind(str(b.name), str(b.platform), str(b.url), str(b.contact), str(b.notes)).first();
+  return json(r);
+}, 'owner');
+route('PATCH', '/api/suppliers/:id', async ({ req, env, params }) => {
+  const b = await body(req);
+  await env.DB.prepare('UPDATE suppliers SET name = ?, platform = ?, url = ?, contact = ?, notes = ? WHERE id = ?')
+    .bind(str(b.name), str(b.platform), str(b.url), str(b.contact), str(b.notes), int(params.id)).run();
+  return json({ ok: true });
+}, 'owner');
+
+// ----- products & stock -----
+route('GET', '/api/products', async ({ env, user }) => {
+  const settings = await getSettings(env);
+  const [{ results: products }, { results: variants }] = await Promise.all([
+    env.DB.prepare(`SELECT p.*, c.name AS category_name, s.name AS supplier_name FROM products p
+      LEFT JOIN categories c ON c.id = p.category_id LEFT JOIN suppliers s ON s.id = p.supplier_id
+      WHERE p.active = 1 ORDER BY p.id DESC`).all(),
+    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1 ORDER BY v.id').all(),
+  ]);
+  const owner = user.role === 'owner';
+  const byProduct = {};
+  for (const v of variants) (byProduct[v.product_id] ||= []).push(owner ? withForecast(v, settings) : hideCost(withForecast(v, settings)));
+  return json(products.map((p) => {
+    const out = { ...p, variants: byProduct[p.id] || [] };
+    if (!owner) delete out.source_url, delete out.supplier_id, delete out.supplier_name;
+    return out;
+  }));
+});
+
+route('GET', '/api/products/:id', async ({ env, user, params }) => {
+  const id = int(params.id);
+  const settings = await getSettings(env);
+  const p = await env.DB.prepare(`SELECT p.*, c.name AS category_name, s.name AS supplier_name FROM products p
+    LEFT JOIN categories c ON c.id = p.category_id LEFT JOIN suppliers s ON s.id = p.supplier_id WHERE p.id = ?`).bind(id).first();
+  if (!p) throw new HttpError(404, 'not_found');
+  const owner = user.role === 'owner';
+  const { results: variants } = await env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.product_id = ? ORDER BY v.id').bind(id).all();
+  const { results: incoming } = await env.DB.prepare(`SELECT pu.id AS purchase_id, pu.code, pu.status, pu.eta, pi.variant_id, pi.qty
+    FROM purchase_items pi JOIN purchases pu ON pu.id = pi.purchase_id
+    WHERE pu.status IN ('ordered', 'warehouse', 'shipping') AND pi.variant_id IN (SELECT id FROM variants WHERE product_id = ?)
+    ORDER BY pu.eta IS NULL, pu.eta`).bind(id).all();
+  const { results: moves } = await env.DB.prepare(`SELECT m.*, u.name AS user_name, v.sku FROM stock_movements m
+    JOIN variants v ON v.id = m.variant_id LEFT JOIN users u ON u.id = m.user_id
+    WHERE v.product_id = ? ORDER BY m.id DESC LIMIT 100`).bind(id).all();
+  const out = { ...p, variants: variants.map((v) => withForecast(v, settings)), incoming, moves };
+  if (!owner) {
+    out.variants = out.variants.map(hideCost);
+    out.moves = moves.map(({ unit_cost, ...m }) => m);
+    delete out.source_url, delete out.supplier_id, delete out.supplier_name;
+  }
+  return json(out);
+});
+
+// Insert new variants; update only the fields sent for existing ones.
+async function saveVariants(env, productId, variants) {
+  const stmts = [];
+  let n = (await env.DB.prepare('SELECT COUNT(*) AS n FROM variants WHERE product_id = ?').bind(productId).first()).n;
+  const lowVal = (x) => (x === '' || x == null ? null : int(x));
+  for (const v of variants || []) {
+    if (v.id) {
+      const sets = [], vals = [];
+      const f = (col, val) => (sets.push(`${col} = ?`), vals.push(val));
+      if (v.sku !== undefined && str(v.sku)) f('sku', str(v.sku));
+      if (v.option !== undefined) f('option', str(v.option));
+      if (v.weight_g !== undefined) f('weight_g', num(v.weight_g));
+      if (v.retail_price !== undefined) f('retail_price', r2(v.retail_price));
+      if (v.wholesale_price !== undefined) f('wholesale_price', r2(v.wholesale_price));
+      if (v.low_stock !== undefined) f('low_stock', lowVal(v.low_stock));
+      if (v.active !== undefined) f('active', v.active === false || v.active === 0 ? 0 : 1);
+      if (v.cost !== undefined && v.cost !== '') f('cost', r4(v.cost));
+      if (sets.length) stmts.push(env.DB.prepare(`UPDATE variants SET ${sets.join(', ')} WHERE id = ? AND product_id = ?`).bind(...vals, int(v.id), productId));
+    } else {
+      n += 1;
+      const sku = str(v.sku) || `PY${String(productId).padStart(4, '0')}-${n}`;
+      stmts.push(env.DB.prepare(`INSERT INTO variants (product_id, sku, option, weight_g, retail_price, wholesale_price, low_stock, active, cost)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).bind(productId, sku, str(v.option), num(v.weight_g), r2(v.retail_price), r2(v.wholesale_price),
+        lowVal(v.low_stock), v.active === false || v.active === 0 ? 0 : 1, r4(v.cost)));
+    }
+  }
+  if (!stmts.length) return;
+  try {
+    await env.DB.batch(stmts);
+  } catch (e) {
+    if (String(e.message).includes('UNIQUE')) throw new HttpError(409, 'sku_taken');
+    throw e;
+  }
+}
+
+route('POST', '/api/products', async ({ req, env }) => {
+  const b = await body(req);
+  if (!str(b.name_km)) throw new HttpError(400, 'missing_fields');
+  if (!b.variants || !b.variants.length) b.variants = [{}];
+  const p = await env.DB.prepare(`INSERT INTO products (name_km, name_en, category_id, supplier_id, source_url, notes)
+    VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
+    .bind(str(b.name_km), str(b.name_en), int(b.category_id) || null, int(b.supplier_id) || null, str(b.source_url), str(b.notes)).first();
+  try {
+    await saveVariants(env, p.id, b.variants);
+  } catch (e) {
+    await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(p.id).run();
+    throw e;
+  }
+  return json({ id: p.id });
+}, 'owner');
+
+route('PATCH', '/api/products/:id', async ({ req, env, params }) => {
+  const b = await body(req);
+  const id = int(params.id);
+  if (b.name_km !== undefined) {
+    if (!str(b.name_km)) throw new HttpError(400, 'missing_fields');
+    await env.DB.prepare(`UPDATE products SET name_km = ?, name_en = ?, category_id = ?, supplier_id = ?, source_url = ?, notes = ? WHERE id = ?`)
+      .bind(str(b.name_km), str(b.name_en), int(b.category_id) || null, int(b.supplier_id) || null, str(b.source_url), str(b.notes), id).run();
+  }
+  if (b.active !== undefined) await env.DB.prepare('UPDATE products SET active = ? WHERE id = ?').bind(b.active ? 1 : 0, id).run();
+  if (b.variants) await saveVariants(env, id, b.variants);
+  return json({ ok: true });
+}, 'owner');
+
+route('PUT', '/api/products/:id/photo', async ({ req, env, params }) => {
+  const id = int(params.id);
+  const type = req.headers.get('content-type') || '';
+  if (!type.startsWith('image/')) throw new HttpError(400, 'not_image');
+  const data = await req.arrayBuffer();
+  if (data.byteLength > 3 * 1024 * 1024) throw new HttpError(413, 'too_big');
+  const key = `p${id}-${Date.now()}.jpg`;
+  await env.PHOTOS.put(key, data, { httpMetadata: { contentType: type } });
+  const old = await env.DB.prepare('SELECT photo_key FROM products WHERE id = ?').bind(id).first();
+  await env.DB.prepare('UPDATE products SET photo_key = ? WHERE id = ?').bind(key, id).run();
+  if (old && old.photo_key) await env.PHOTOS.delete(old.photo_key);
+  return json({ photo_key: key });
+}, 'owner');
+
+route('GET', '/photo/:key', async ({ env, params }) => {
+  const obj = await env.PHOTOS.get(decodeURIComponent(params.key));
+  if (!obj) return new Response('Not found', { status: 404 });
+  return new Response(obj.body, {
+    headers: { 'content-type': obj.httpMetadata?.contentType || 'image/jpeg', 'cache-control': 'private, max-age=31536000, immutable' },
+  });
+});
+
+// Manual stock changes: stock-in (opening stock / local buy, with cost), damage, sample, count correction, return.
+route('POST', '/api/stock/adjust', async ({ req, env, user }) => {
+  const b = await body(req);
+  const vid = int(b.variant_id);
+  const type = b.type;
+  if (!['receive', 'damage', 'sample', 'adjust', 'return'].includes(type)) throw new HttpError(400, 'bad_type');
+  // Stock-in sets the cost, so only the owner records it.
+  if (type === 'receive' && user.role !== 'owner') throw new HttpError(403, 'owner_only');
+  let qty = int(b.qty);
+  if (!qty) throw new HttpError(400, 'bad_qty');
+  if (type === 'damage' || type === 'sample') qty = -Math.abs(qty);
+  if (type === 'receive' || type === 'return') qty = Math.abs(qty);
+  const stmts = [];
+  if (type === 'receive' && num(b.unit_cost) > 0) {
+    const cur = (await stockOf(env, [vid]))[vid];
+    if (!cur) throw new HttpError(404, 'not_found');
+    stmts.push(env.DB.prepare('UPDATE variants SET cost = ? WHERE id = ?').bind(r4(averageCost(cur.stock, cur.cost, qty, num(b.unit_cost))), vid));
+  }
+  stmts.push(env.DB.prepare('INSERT INTO stock_movements (variant_id, qty, type, unit_cost, note, user_id) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(vid, qty, type, type === 'receive' ? num(b.unit_cost) || null : null, str(b.note), user.id));
+  await env.DB.batch(stmts);
+  return json({ ok: true });
+}, 'perm:stock_adjust');
+
+// Incoming pipeline across all open purchases, soonest ETA first.
+route('GET', '/api/incoming', async ({ env }) => {
+  const { results } = await env.DB.prepare(`SELECT pu.id AS purchase_id, pu.code, pu.status, pu.eta, pu.forwarder,
+      pi.qty, v.id AS variant_id, v.sku, v.option, p.id AS product_id, p.name_km, p.name_en, p.photo_key
+    FROM purchase_items pi JOIN purchases pu ON pu.id = pi.purchase_id
+    JOIN variants v ON v.id = pi.variant_id JOIN products p ON p.id = v.product_id
+    WHERE pu.status IN ('ordered', 'warehouse', 'shipping') ORDER BY pu.eta IS NULL, pu.eta, pu.id`).all();
+  return json(results);
+});
+
+// ----- purchases (owner) -----
+async function loadPurchase(env, id) {
+  const p = await env.DB.prepare(`SELECT pu.*, s.name AS supplier_name, u.name AS created_by_name FROM purchases pu
+    LEFT JOIN suppliers s ON s.id = pu.supplier_id LEFT JOIN users u ON u.id = pu.created_by WHERE pu.id = ?`).bind(id).first();
+  if (!p) throw new HttpError(404, 'not_found');
+  const { results } = await env.DB.prepare(`SELECT pi.*, v.sku, v.option, v.cost AS current_cost, v.retail_price, v.wholesale_price,
+      p.id AS product_id, p.name_km, p.name_en, p.photo_key, p.category_id
+    FROM purchase_items pi JOIN variants v ON v.id = pi.variant_id JOIN products p ON p.id = v.product_id
+    WHERE pi.purchase_id = ? ORDER BY pi.id`).bind(id).all();
+  const items = computeLanded(p, results);
+  const totals = {
+    goods_cny: r2(sum(items.map((i) => i.qty * i.unit_cny))),
+    units: sum(items.map((i) => i.qty)),
+    weight_kg: r2(sum(items.map((i) => i.qty * (i.weight_g || 0))) / 1000),
+    total_usd: r2(sum(items.map((i) => i.line_usd))),
+  };
+  return { ...p, items, totals };
+}
+
+route('GET', '/api/purchases', async ({ env }) => {
+  const { results } = await env.DB.prepare(`SELECT pu.*, s.name AS supplier_name,
+      (SELECT SUM(qty) FROM purchase_items WHERE purchase_id = pu.id) AS units,
+      (SELECT COUNT(*) FROM purchase_items WHERE purchase_id = pu.id) AS lines,
+      (SELECT SUM(qty * unit_cny) FROM purchase_items WHERE purchase_id = pu.id) AS goods_cny
+    FROM purchases pu LEFT JOIN suppliers s ON s.id = pu.supplier_id
+    ORDER BY CASE WHEN pu.status IN ('ordered', 'warehouse', 'shipping') THEN 0 ELSE 1 END, pu.eta IS NULL, pu.eta, pu.id DESC LIMIT 300`).all();
+  return json(results);
+}, 'owner');
+
+route('GET', '/api/purchases/:id', async ({ env, params }) => json(await loadPurchase(env, int(params.id))), 'owner');
+
+function purchaseHeader(b, settings) {
+  const rate = num(b.cny_rate, settings.cny_rate);
+  if (rate <= 0) throw new HttpError(400, 'bad_rate');
+  return [int(b.supplier_id) || null, str(b.forwarder), str(b.tracking), rate, num(b.agent_fee_pct, settings.agent_fee_pct),
+    num(b.domestic_ship_cny), num(b.freight_usd), num(b.other_fees_usd), b.alloc === 'value' ? 'value' : 'weight',
+    str(b.ordered_at), str(b.eta), str(b.notes)];
+}
+
+function purchaseItemStmts(env, purchaseId, items) {
+  const clean = (items || []).filter((i) => int(i.variant_id) && int(i.qty) > 0);
+  if (!clean.length) throw new HttpError(400, 'no_items');
+  return clean.map((i) => env.DB.prepare('INSERT INTO purchase_items (purchase_id, variant_id, qty, unit_cny, weight_g) VALUES (?, ?, ?, ?, ?)')
+    .bind(purchaseId, int(i.variant_id), int(i.qty), num(i.unit_cny), num(i.weight_g)));
+}
+
+route('POST', '/api/purchases', async ({ req, env, user }) => {
+  const b = await body(req);
+  const settings = await getSettings(env);
+  const status = OPEN_PURCHASE.includes(b.status) ? b.status : 'ordered';
+  if (!(b.items || []).some((i) => int(i.variant_id) && int(i.qty) > 0)) throw new HttpError(400, 'no_items');
+  const p = await env.DB.prepare(`INSERT INTO purchases (supplier_id, forwarder, tracking, cny_rate, agent_fee_pct, domestic_ship_cny,
+      freight_usd, other_fees_usd, alloc, ordered_at, eta, notes, status, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+    .bind(...purchaseHeader(b, settings), status, user.id).first();
+  try {
+    await env.DB.batch([
+      env.DB.prepare('UPDATE purchases SET code = ? WHERE id = ?').bind('PO-' + (100 + p.id), p.id),
+      ...purchaseItemStmts(env, p.id, b.items),
+    ]);
+  } catch (e) {
+    await env.DB.prepare('DELETE FROM purchases WHERE id = ?').bind(p.id).run();
+    throw e;
+  }
+  return json({ id: p.id });
+}, 'owner');
+
+route('PATCH', '/api/purchases/:id', async ({ req, env, params }) => {
+  const id = int(params.id);
+  const b = await body(req);
+  const cur = await env.DB.prepare('SELECT * FROM purchases WHERE id = ?').bind(id).first();
+  if (!cur) throw new HttpError(404, 'not_found');
+  if (cur.status === 'received' || cur.status === 'cancelled') {
+    // Closed purchases: only notes and tracking can change.
+    await env.DB.prepare('UPDATE purchases SET notes = ?, tracking = ? WHERE id = ?').bind(str(b.notes), str(b.tracking), id).run();
+    return json({ ok: true });
+  }
+  if (b.status_only) {
+    if (![...OPEN_PURCHASE, 'cancelled'].includes(b.status)) throw new HttpError(400, 'bad_status');
+    await env.DB.prepare('UPDATE purchases SET status = ?, eta = COALESCE(?, eta) WHERE id = ?').bind(b.status, str(b.eta), id).run();
+    return json({ ok: true });
+  }
+  const settings = await getSettings(env);
+  const status = OPEN_PURCHASE.includes(b.status) ? b.status : cur.status;
+  const stmts = [env.DB.prepare(`UPDATE purchases SET supplier_id = ?, forwarder = ?, tracking = ?, cny_rate = ?, agent_fee_pct = ?,
+      domestic_ship_cny = ?, freight_usd = ?, other_fees_usd = ?, alloc = ?, ordered_at = ?, eta = ?, notes = ?, status = ? WHERE id = ?`)
+    .bind(...purchaseHeader(b, settings), status, id)];
+  if (b.items) stmts.push(env.DB.prepare('DELETE FROM purchase_items WHERE purchase_id = ?').bind(id), ...purchaseItemStmts(env, id, b.items));
+  await env.DB.batch(stmts);
+  return json({ ok: true });
+}, 'owner');
+
+// Receive a purchase: record counted and damaged units, add good units to stock at their landed cost,
+// and update each SKU's average cost. Freight/fees entered on the purchase should be final before this.
+route('POST', '/api/purchases/:id/receive', async ({ req, env, params, user }) => {
+  const id = int(params.id);
+  const b = await body(req);
+  const p = await loadPurchase(env, id);
+  if (!OPEN_PURCHASE.includes(p.status)) throw new HttpError(400, 'already_closed');
+  const counts = Object.fromEntries((b.items || []).map((i) => [int(i.id), i]));
+  const items = p.items.map((it) => {
+    const c = counts[it.id] || {};
+    const received = Math.max(0, int(c.received_qty, it.qty));
+    const damaged = Math.min(received, Math.max(0, int(c.damaged_qty, 0)));
+    return { ...it, received_qty: received, damaged_qty: damaged };
+  });
+  const landed = computeLanded(p, items);
+  const stock = await stockOf(env, [...new Set(landed.map((i) => i.variant_id))]);
+  const stmts = [];
+  for (const it of landed) {
+    stmts.push(env.DB.prepare('UPDATE purchase_items SET received_qty = ?, damaged_qty = ?, landed_unit = ? WHERE id = ?')
+      .bind(it.received_qty, it.damaged_qty, it.landed_unit, it.id));
+    if (it.good_qty > 0) {
+      const s = stock[it.variant_id];
+      const newCost = averageCost(s.stock, s.cost, it.good_qty, it.landed_unit);
+      s.cost = newCost;
+      s.stock += it.good_qty;
+      stmts.push(env.DB.prepare(`INSERT INTO stock_movements (variant_id, qty, type, ref_type, ref_id, unit_cost, note, user_id)
+        VALUES (?, ?, 'receive', 'purchase', ?, ?, ?, ?)`).bind(it.variant_id, it.good_qty, id, it.landed_unit, p.code, user.id));
+    }
+  }
+  for (const [vid, s] of Object.entries(stock)) stmts.push(env.DB.prepare('UPDATE variants SET cost = ? WHERE id = ?').bind(r4(s.cost), int(vid)));
+  stmts.push(env.DB.prepare(`UPDATE purchases SET status = 'received', received_at = datetime('now') WHERE id = ?`).bind(id));
+  await env.DB.batch(stmts);
+  return json(await loadPurchase(env, id));
+}, 'owner');
+
+// ----- customers -----
+route('GET', '/api/customers', async ({ env, url }) => {
+  const q = (url.searchParams.get('q') || '').trim();
+  const type = ['retail', 'wholesale'].includes(url.searchParams.get('type')) ? url.searchParams.get('type') : '';
+  const like = '%' + q + '%';
+  const { results } = await env.DB.prepare(`SELECT c.*, COUNT(o.id) AS orders,
+      COALESCE(SUM(CASE WHEN o.status NOT IN ('cancelled', 'returned') THEN o.total END), 0) AS spent, MAX(o.created_at) AS last_order,
+      ROUND(COALESCE(SUM(CASE WHEN o.status NOT IN ('cancelled', 'returned') THEN o.total - o.paid_amount END), 0), 2) AS owed
+    FROM customers c LEFT JOIN orders o ON o.customer_id = c.id
+    WHERE (? = '' OR c.phone LIKE ? OR c.name LIKE ?) AND (? = '' OR c.type = ?)
+    GROUP BY c.id ORDER BY COALESCE(MAX(o.created_at), c.created_at) DESC LIMIT 300`)
+    .bind(q, '%' + normPhone(q).replace(/^0/, '') + '%', like, type, type).all();
+  return json(results);
+});
+
+route('GET', '/api/customers/lookup', async ({ env, url }) => {
+  const phone = normPhone(url.searchParams.get('phone'));
+  if (phone.length < 8) return json(null);
+  return json(await env.DB.prepare('SELECT * FROM customers WHERE phone = ?').bind(phone).first());
+});
+
+route('GET', '/api/customers/:id', async ({ env, params }) => {
+  const c = await env.DB.prepare('SELECT * FROM customers WHERE id = ?').bind(int(params.id)).first();
+  if (!c) throw new HttpError(404, 'not_found');
+  const { results } = await env.DB.prepare('SELECT * FROM orders WHERE customer_id = ? ORDER BY id DESC').bind(c.id).all();
+  const owed = r2(sum(results.filter((o) => !CLOSED_ORDER.includes(o.status)).map((o) => o.total - o.paid_amount)));
+  return json({ ...c, orders: results, owed });
+});
+
+route('PATCH', '/api/customers/:id', async ({ req, env, params, user }) => {
+  const b = await body(req);
+  const phone = normPhone(b.phone);
+  if (phone.length < 8) throw new HttpError(400, 'bad_phone');
+  try {
+    await env.DB.prepare('UPDATE customers SET phone = ?, name = ?, type = ?, province = ?, address = ?, source = ?, notes = ? WHERE id = ?')
+      .bind(phone, str(b.name), b.type === 'wholesale' ? 'wholesale' : 'retail', str(b.province), str(b.address), str(b.source), str(b.notes), int(params.id)).run();
+    // Only the owner decides how much credit a shop gets.
+    if (b.credit_limit !== undefined && user.role === 'owner')
+      await env.DB.prepare('UPDATE customers SET credit_limit = ? WHERE id = ?').bind(Math.max(0, r2(b.credit_limit)), int(params.id)).run();
+  } catch (e) {
+    if (String(e.message).includes('UNIQUE')) throw new HttpError(409, 'phone_taken');
+    throw e;
+  }
+  return json({ ok: true });
+});
+
+// A payment from a customer (usually a wholesale shop) is applied to their oldest unpaid orders first.
+route('POST', '/api/customers/:id/payments', async ({ req, env, params, user }) => {
+  const id = int(params.id);
+  const b = await body(req);
+  let left = r2(b.amount);
+  if (left <= 0) throw new HttpError(400, 'bad_amount');
+  const method = b.method === 'cash' ? 'cash' : 'aba';
+  const day = str(b.received_at) || todayPP();
+  const { results } = await env.DB.prepare(`SELECT * FROM orders WHERE customer_id = ? AND status NOT IN ('cancelled', 'returned')
+    AND total - paid_amount > 0.005 ORDER BY id`).bind(id).all();
+  const owed = r2(sum(results.map((o) => o.total - o.paid_amount)));
+  if (left > owed + 0.005) throw new HttpError(400, 'amount_more_than_owed', { owed });
+  const stmts = [], applied = [];
+  for (const o of results) {
+    if (left <= 0) break;
+    const part = r2(Math.min(left, o.total - o.paid_amount));
+    left = r2(left - part);
+    const full = r2(o.paid_amount + part) >= o.total;
+    stmts.push(
+      env.DB.prepare(`INSERT INTO payments (order_id, amount, method, received_at, note, user_id) VALUES (?, ?, ?, ?, ?, ?)`)
+        .bind(o.id, part, method, day, str(b.note) || 'customer_payment', user.id),
+      env.DB.prepare(`UPDATE orders SET paid_amount = ROUND(paid_amount + ?, 2), status = CASE WHEN ? AND status = 'delivered' THEN 'paid' ELSE status END,
+        updated_at = datetime('now') WHERE id = ?`).bind(part, full ? 1 : 0, o.id),
+    );
+    if (full && o.status === 'delivered') stmts.push(env.DB.prepare(`INSERT INTO order_events (order_id, status, note, user_id) VALUES (?, 'paid', 'customer_payment', ?)`).bind(o.id, user.id));
+    applied.push({ id: o.id, code: o.code, amount: part });
+  }
+  await env.DB.batch(stmts);
+  return json({ applied, owed_after: r2(owed - r2(b.amount)) });
+}, 'perm:customer_payment');
+
+// ----- orders -----
+// Staff without order_price must sell at the list price for the tier (or the price already on the order).
+async function checkPrices(env, user, lines, tier, keep = {}) {
+  if (can(user, 'order_price')) return;
+  const ids = [...new Set(lines.map((l) => l.variant_id))];
+  const { results } = await env.DB.prepare(`SELECT id, retail_price, wholesale_price FROM variants WHERE id IN (${ids.map(() => '?').join(',')})`)
+    .bind(...ids).all();
+  const list = Object.fromEntries(results.map((v) => [v.id, tier === 'wholesale' && v.wholesale_price > 0 ? v.wholesale_price : v.retail_price]));
+  for (const l of lines) {
+    const ok = [list[l.variant_id], keep[l.variant_id]].some((p) => p != null && Math.abs(r2(p) - l.unit_price) < 0.005);
+    if (!ok) throw new HttpError(403, 'no_permission', { perm: 'order_price' });
+  }
+}
+
+const ITEM_PROFIT = '(SELECT COALESCE(SUM((unit_price - unit_cost) * qty), 0) FROM order_items WHERE order_id = o.id)';
+const PROFIT_SQL = `ROUND(${ITEM_PROFIT} - o.discount + o.delivery_fee - o.delivery_cost, 2)`;
+
+route('GET', '/api/orders', async ({ env, url, user }) => {
+  const status = url.searchParams.get('status') || '';
+  const q = (url.searchParams.get('q') || '').trim();
+  const where = [], vals = [];
+  if (status === 'open') where.push(`o.status IN ('new', 'confirmed', 'packed', 'shipped', 'delivered')`);
+  else if (ORDER_STATUSES.includes(status)) where.push('o.status = ?'), vals.push(status);
+  if (q) {
+    where.push('(o.code LIKE ? OR c.phone LIKE ? OR c.name LIKE ? OR o.tracking LIKE ?)');
+    vals.push('%' + q + '%', '%' + normPhone(q).replace(/^0/, '') + '%', '%' + q + '%', '%' + q + '%');
+  }
+  const profit = user.role === 'owner' ? `, ${PROFIT_SQL} AS profit` : '';
+  const { results } = await env.DB.prepare(`SELECT o.*, c.name AS customer_name, c.phone, u.name AS created_by_name,
+      (SELECT SUM(qty) FROM order_items WHERE order_id = o.id) AS units ${profit}
+    FROM orders o LEFT JOIN customers c ON c.id = o.customer_id LEFT JOIN users u ON u.id = o.created_by
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY o.id DESC LIMIT 300`).bind(...vals).all();
+  return json(results);
+});
+
+route('GET', '/api/orders/:id', async ({ env, params, user }) => {
+  const id = int(params.id);
+  const profit = user.role === 'owner' ? `, ${PROFIT_SQL} AS profit` : '';
+  const o = await env.DB.prepare(`SELECT o.*, u.name AS created_by_name ${profit} FROM orders o
+    LEFT JOIN users u ON u.id = o.created_by WHERE o.id = ?`).bind(id).first();
+  if (!o) throw new HttpError(404, 'not_found');
+  const [customer, items, events, payments] = await Promise.all([
+    env.DB.prepare('SELECT * FROM customers WHERE id = ?').bind(o.customer_id).first(),
+    env.DB.prepare(`SELECT oi.*, v.sku, v.option, p.id AS product_id, p.name_km, p.name_en, p.photo_key FROM order_items oi
+      JOIN variants v ON v.id = oi.variant_id JOIN products p ON p.id = v.product_id WHERE oi.order_id = ? ORDER BY oi.id`).bind(id).all(),
+    env.DB.prepare(`SELECT e.*, u.name AS user_name FROM order_events e LEFT JOIN users u ON u.id = e.user_id
+      WHERE e.order_id = ? ORDER BY e.id`).bind(id).all(),
+    env.DB.prepare(`SELECT p.*, u.name AS user_name FROM payments p LEFT JOIN users u ON u.id = p.user_id
+      WHERE p.order_id = ? ORDER BY p.id`).bind(id).all(),
+  ]);
+  const out = { ...o, customer, items: items.results, events: events.results, payments: payments.results };
+  if (user.role !== 'owner') out.items = out.items.map(({ unit_cost, ...i }) => i), delete out.delivery_cost;
+  return json(out);
+});
+
+route('POST', '/api/orders', async ({ req, env, user, ctx }) => {
+  const b = await body(req);
+  const phone = normPhone(b.customer?.phone);
+  if (phone.length < 8) throw new HttpError(400, 'bad_phone');
+  const lines = (b.items || []).filter((i) => int(i.variant_id) && int(i.qty) > 0)
+    .map((i) => ({ variant_id: int(i.variant_id), qty: int(i.qty), unit_price: r2(i.unit_price) }));
+  if (!lines.length) throw new HttpError(400, 'no_items');
+
+  const ids = [...new Set(lines.map((l) => l.variant_id))];
+  const stock = await stockOf(env, ids);
+  const need = {};
+  for (const l of lines) {
+    if (!stock[l.variant_id]) throw new HttpError(400, 'not_found');
+    need[l.variant_id] = (need[l.variant_id] || 0) + l.qty;
+  }
+  const short = ids.filter((id) => stock[id].stock < need[id]).map((id) => ({ variant_id: id, stock: stock[id].stock, need: need[id] }));
+  if (short.length && !(b.allow_preorder && can(user, 'preorder'))) throw new HttpError(409, 'not_enough_stock', { short, can_override: can(user, 'preorder') });
+  await checkPrices(env, user, lines, b.tier === 'wholesale' ? 'wholesale' : 'retail');
+  if (r2(b.discount) !== 0) needPerm(user, 'order_price');
+
+  const c = b.customer || {};
+  let customer = await env.DB.prepare('SELECT * FROM customers WHERE phone = ?').bind(phone).first();
+  if (!customer) {
+    customer = await env.DB.prepare(`INSERT INTO customers (phone, name, type, province, address, source) VALUES (?, ?, ?, ?, ?, ?) RETURNING *`)
+      .bind(phone, str(c.name), b.tier === 'wholesale' ? 'wholesale' : 'retail', str(b.province), str(b.address), str(b.channel)).first();
+  } else {
+    await env.DB.prepare(`UPDATE customers SET name = COALESCE(?, name), province = COALESCE(?, province), address = COALESCE(?, address) WHERE id = ?`)
+      .bind(str(c.name), str(b.province), str(b.address), customer.id).run();
+  }
+
+  const subtotal = r2(sum(lines.map((l) => l.qty * l.unit_price)));
+  const discount = r2(b.discount), fee = r2(b.delivery_fee);
+  const total = r2(subtotal - discount + fee);
+  const method = ['cod', 'aba', 'cash'].includes(b.payment_method) ? b.payment_method : 'cod';
+  const paid = r2(b.paid_amount);
+  // Shops buying on credit: what they already owe plus this order's unpaid part must fit their credit limit.
+  // Only the owner can go over it.
+  if (customer.type === 'wholesale' && method !== 'cod' && total - paid > 0.005) {
+    const o = await env.DB.prepare(`SELECT COALESCE(SUM(total - paid_amount), 0) AS owed FROM orders
+      WHERE customer_id = ? AND status NOT IN ('cancelled', 'returned')`).bind(customer.id).first();
+    const after = r2(o.owed + total - paid);
+    if (after > (customer.credit_limit || 0) + 0.005 && !(b.allow_over_credit && user.role === 'owner'))
+      throw new HttpError(409, 'over_credit_limit', { owed: r2(o.owed), limit: customer.credit_limit || 0, after, can_override: user.role === 'owner' });
+  }
+  const o = await env.DB.prepare(`INSERT INTO orders (customer_id, channel, tier, subtotal, discount, delivery_fee, delivery_cost, total,
+      payment_method, paid_amount, courier, tracking, province, address, note, created_by)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+    .bind(customer.id, str(b.channel) || 'other', b.tier === 'wholesale' ? 'wholesale' : 'retail', subtotal, discount, fee, r2(b.delivery_cost),
+      total, method, paid, str(b.courier), str(b.tracking), str(b.province), str(b.address), str(b.note), user.id).first();
+  const code = 'PY-' + (1000 + o.id);
+  try {
+    await env.DB.batch([
+      env.DB.prepare('UPDATE orders SET code = ? WHERE id = ?').bind(code, o.id),
+      ...lines.map((l) => env.DB.prepare('INSERT INTO order_items (order_id, variant_id, qty, unit_price, unit_cost) VALUES (?, ?, ?, ?, ?)')
+        .bind(o.id, l.variant_id, l.qty, l.unit_price, stock[l.variant_id].cost)),
+      ...lines.map((l) => env.DB.prepare(`INSERT INTO stock_movements (variant_id, qty, type, ref_type, ref_id, note, user_id)
+        VALUES (?, ?, 'sale', 'order', ?, ?, ?)`).bind(l.variant_id, -l.qty, o.id, code, user.id)),
+      env.DB.prepare(`INSERT INTO order_events (order_id, status, note, user_id) VALUES (?, 'new', ?, ?)`)
+        .bind(o.id, short.length ? 'preorder' : null, user.id),
+      ...(paid !== 0 ? [env.DB.prepare(`INSERT INTO payments (order_id, amount, method, received_at, user_id) VALUES (?, ?, ?, ?, ?)`)
+        .bind(o.id, paid, method, todayPP(), user.id)] : []),
+    ]);
+  } catch (e) {
+    await env.DB.prepare('DELETE FROM orders WHERE id = ?').bind(o.id).run();
+    throw e;
+  }
+  if (env.TELEGRAM_BOT_TOKEN && ctx) {
+    const { results: names } = await env.DB.prepare(`SELECT v.id, p.name_km || COALESCE(' ' || v.option, '') AS name FROM variants v
+      JOIN products p ON p.id = v.product_id WHERE v.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+    const nameOf = Object.fromEntries(names.map((x) => [x.id, x.name]));
+    ctx.waitUntil(tgSend(env, newOrderMessage({ code, channel: str(b.channel) || 'other', province: str(b.province), total, payment_method: method, preorder: short.length > 0 },
+      lines.map((l) => ({ ...l, name: nameOf[l.variant_id] })), customer, user)).catch((e) => console.error('telegram', e)));
+  }
+  return json({ id: o.id, code });
+});
+
+route('PATCH', '/api/orders/:id', async ({ req, env, params, user }) => {
+  const id = int(params.id);
+  const b = await body(req);
+  const o = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
+  if (!o) throw new HttpError(404, 'not_found');
+  const stmts = [];
+  const sets = [], vals = [];
+  const field = (k, v) => (sets.push(`${k} = ?`), vals.push(v));
+  for (const k of ['courier', 'tracking', 'province', 'address', 'note']) if (b[k] !== undefined) field(k, str(b[k]));
+  if (b.payment_method !== undefined && ['cod', 'aba', 'cash'].includes(b.payment_method)) field('payment_method', b.payment_method);
+  if (b.delivery_cost !== undefined && user.role === 'owner') field('delivery_cost', r2(b.delivery_cost));
+  let total = o.total;
+  if (b.discount !== undefined && r2(b.discount) !== o.discount) needPerm(user, 'order_price');
+  if (CLOSED_ORDER.includes(b.status) && b.status !== o.status) needPerm(user, 'order_cancel');
+  if (b.discount !== undefined || b.delivery_fee !== undefined) {
+    const discount = b.discount !== undefined ? r2(b.discount) : o.discount;
+    const fee = b.delivery_fee !== undefined ? r2(b.delivery_fee) : o.delivery_fee;
+    total = r2(o.subtotal - discount + fee);
+    field('discount', discount), field('delivery_fee', fee), field('total', total);
+  }
+  let paid = b.paid_amount !== undefined ? r2(b.paid_amount) : undefined;
+
+  if (b.status && b.status !== o.status) {
+    if (!ORDER_STATUSES.includes(b.status)) throw new HttpError(400, 'bad_status');
+    if (CLOSED_ORDER.includes(o.status)) throw new HttpError(400, 'order_closed');
+    field('status', b.status);
+    if (b.status === 'paid' && (paid ?? o.paid_amount) < total) paid = total;
+    stmts.push(env.DB.prepare('INSERT INTO order_events (order_id, status, note, user_id) VALUES (?, ?, ?, ?)').bind(id, b.status, str(b.event_note), user.id));
+    if (CLOSED_ORDER.includes(b.status)) {
+      // Put the items back into stock.
+      const { results } = await env.DB.prepare('SELECT variant_id, qty FROM order_items WHERE order_id = ?').bind(id).all();
+      const type = b.status === 'returned' ? 'return' : 'cancel';
+      for (const it of results)
+        stmts.push(env.DB.prepare(`INSERT INTO stock_movements (variant_id, qty, type, ref_type, ref_id, note, user_id) VALUES (?, ?, ?, 'order', ?, ?, ?)`)
+          .bind(it.variant_id, it.qty, type, id, o.code, user.id));
+    }
+  }
+  if (paid !== undefined && r2(paid - o.paid_amount) !== 0) {
+    field('paid_amount', paid);
+    const method = ['cod', 'aba', 'cash'].includes(b.payment_method) ? b.payment_method : o.payment_method;
+    stmts.push(env.DB.prepare(`INSERT INTO payments (order_id, amount, method, received_at, note, user_id) VALUES (?, ?, ?, ?, ?, ?)`)
+      .bind(id, r2(paid - o.paid_amount), method, todayPP(), paid < o.paid_amount ? 'correction' : null, user.id));
+  }
+  if (sets.length) stmts.unshift(env.DB.prepare(`UPDATE orders SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).bind(...vals, id));
+  if (stmts.length) await env.DB.batch(stmts);
+  return json({ ok: true });
+});
+
+// Replace an order's items before it is shipped. Stock moves only by the difference per SKU,
+// so the ledger shows exactly what changed. Lines already on the order keep their original cost.
+const EDITABLE_ORDER = ['new', 'confirmed', 'packed'];
+route('PUT', '/api/orders/:id/items', async ({ req, env, params, user }) => {
+  const id = int(params.id);
+  const b = await body(req);
+  const o = await env.DB.prepare('SELECT * FROM orders WHERE id = ?').bind(id).first();
+  if (!o) throw new HttpError(404, 'not_found');
+  if (!EDITABLE_ORDER.includes(o.status)) throw new HttpError(400, 'order_not_editable');
+  const lines = (b.items || []).filter((i) => int(i.variant_id) && int(i.qty) > 0)
+    .map((i) => ({ variant_id: int(i.variant_id), qty: int(i.qty), unit_price: r2(i.unit_price) }));
+  if (!lines.length) throw new HttpError(400, 'no_items');
+
+  const { results: old } = await env.DB.prepare('SELECT variant_id, qty, unit_price, unit_cost FROM order_items WHERE order_id = ?').bind(id).all();
+  const oldQty = {}, oldCost = {}, oldPrice = {};
+  for (const it of old) oldQty[it.variant_id] = (oldQty[it.variant_id] || 0) + it.qty, oldCost[it.variant_id] = it.unit_cost, oldPrice[it.variant_id] = it.unit_price;
+  await checkPrices(env, user, lines, o.tier, oldPrice);
+  const newQty = {};
+  for (const l of lines) newQty[l.variant_id] = (newQty[l.variant_id] || 0) + l.qty;
+  const ids = [...new Set([...Object.keys(oldQty), ...Object.keys(newQty)].map(Number))];
+  const stock = await stockOf(env, ids);
+  for (const vid of Object.keys(newQty)) if (!stock[vid]) throw new HttpError(400, 'not_found');
+
+  const delta = Object.fromEntries(ids.map((vid) => [vid, (newQty[vid] || 0) - (oldQty[vid] || 0)]));
+  const short = ids.filter((vid) => delta[vid] > 0 && stock[vid].stock < delta[vid])
+    .map((vid) => ({ variant_id: vid, stock: stock[vid].stock, need: delta[vid] }));
+  if (short.length && !(b.allow_preorder && can(user, 'preorder'))) throw new HttpError(409, 'not_enough_stock', { short, can_override: can(user, 'preorder') });
+
+  const subtotal = r2(sum(lines.map((l) => l.qty * l.unit_price)));
+  const total = r2(subtotal - o.discount + o.delivery_fee);
+  const stmts = [
+    env.DB.prepare('DELETE FROM order_items WHERE order_id = ?').bind(id),
+    ...lines.map((l) => env.DB.prepare('INSERT INTO order_items (order_id, variant_id, qty, unit_price, unit_cost) VALUES (?, ?, ?, ?, ?)')
+      .bind(id, l.variant_id, l.qty, l.unit_price, oldCost[l.variant_id] ?? stock[l.variant_id].cost)),
+    env.DB.prepare(`UPDATE orders SET subtotal = ?, total = ?, updated_at = datetime('now') WHERE id = ?`).bind(subtotal, total, id),
+    env.DB.prepare(`INSERT INTO order_events (order_id, status, note, user_id) VALUES (?, ?, 'items_edited', ?)`).bind(id, o.status, user.id),
+  ];
+  for (const vid of ids) {
+    if (!delta[vid]) continue;
+    stmts.push(env.DB.prepare(`INSERT INTO stock_movements (variant_id, qty, type, ref_type, ref_id, note, user_id) VALUES (?, ?, ?, 'order', ?, ?, ?)`)
+      .bind(vid, -delta[vid], delta[vid] > 0 ? 'sale' : 'cancel', id, o.code, user.id));
+  }
+  await env.DB.batch(stmts);
+  return json({ ok: true, total });
+});
+
+// ----- money: payments, COD settlements, expenses (Phase 2) -----
+const EXPENSE_CATEGORIES = ['ads_facebook', 'ads_tiktok', 'ads_khmer24', 'packaging', 'delivery', 'rent', 'salary', 'utilities', 'platform_fees', 'other'];
+const AD_CHANNEL = { ads_facebook: 'facebook', ads_tiktok: 'tiktok', ads_khmer24: 'khmer24' };
+const BALANCE_OPEN = 0.005; // anything owed above half a cent counts as unpaid
+
+// COD parcels the couriers still owe us: shipped or delivered, cash on delivery, not fully paid.
+route('GET', '/api/cod/open', async ({ env }) => {
+  const { results } = await env.DB.prepare(`SELECT o.id, o.code, o.status, o.courier, o.tracking, o.total, o.paid_amount,
+      ROUND(o.total - o.paid_amount, 2) AS balance, o.province, o.created_at, c.name AS customer_name, c.phone
+    FROM orders o LEFT JOIN customers c ON c.id = o.customer_id
+    WHERE o.status IN ('shipped', 'delivered') AND o.payment_method = 'cod' AND o.total - o.paid_amount > ${BALANCE_OPEN}
+    ORDER BY o.courier, o.id`).all();
+  const byCourier = {};
+  for (const o of results) {
+    const k = o.courier || '';
+    byCourier[k] ||= { courier: k, parcels: 0, amount: 0, oldest: o.created_at };
+    byCourier[k].parcels += 1;
+    byCourier[k].amount = r2(byCourier[k].amount + o.balance);
+    if (o.created_at < byCourier[k].oldest) byCourier[k].oldest = o.created_at;
+  }
+  return json({ orders: results, couriers: Object.values(byCourier) });
+}, 'perm:cod_settle');
+
+route('POST', '/api/cod/settlements', async ({ req, env, user }) => {
+  const b = await body(req);
+  const ids = [...new Set((b.order_ids || []).map(int).filter(Boolean))];
+  if (!ids.length) throw new HttpError(400, 'no_items');
+  const { results: orders } = await env.DB.prepare(`SELECT * FROM orders WHERE id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+  if (orders.length !== ids.length) throw new HttpError(400, 'not_found');
+  for (const o of orders)
+    if (!['shipped', 'delivered'].includes(o.status) || o.total - o.paid_amount <= BALANCE_OPEN) throw new HttpError(400, 'order_already_paid');
+  const expected = r2(sum(orders.map((o) => o.total - o.paid_amount)));
+  const amount = r2(b.amount);
+  if (amount < 0) throw new HttpError(400, 'bad_amount');
+  if (amount > expected + BALANCE_OPEN) throw new HttpError(400, 'amount_more_than_expected', { expected });
+  const fees = r2(expected - amount);
+  const day = str(b.received_at) || todayPP();
+  const method = b.method === 'cash' ? 'cash' : 'aba';
+  const st = await env.DB.prepare(`INSERT INTO cod_settlements (courier, amount, fees, method, received_at, note, user_id) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+    .bind(str(b.courier), amount, fees, method, day, str(b.note), user.id).first();
+  // Fees are split evenly per parcel (couriers charge per parcel); the last parcel takes the rounding.
+  const each = r2(fees / orders.length);
+  const stmts = [];
+  orders.forEach((o, i) => {
+    const share = i === orders.length - 1 ? r2(fees - each * (orders.length - 1)) : each;
+    const balance = r2(o.total - o.paid_amount);
+    stmts.push(
+      env.DB.prepare(`INSERT INTO payments (order_id, amount, method, settlement_id, received_at, note, user_id) VALUES (?, ?, 'cod', ?, ?, ?, ?)`)
+        .bind(o.id, balance, st.id, day, 'COD-' + st.id, user.id),
+      env.DB.prepare(`UPDATE orders SET paid_amount = total, status = 'paid', delivery_cost = ROUND(delivery_cost + ?, 2), updated_at = datetime('now') WHERE id = ?`)
+        .bind(share, o.id),
+      env.DB.prepare(`INSERT INTO order_events (order_id, status, note, user_id) VALUES (?, 'paid', ?, ?)`).bind(o.id, 'cod_settlement', user.id),
+    );
+  });
+  try {
+    await env.DB.batch(stmts);
+  } catch (e) {
+    await env.DB.prepare('DELETE FROM cod_settlements WHERE id = ?').bind(st.id).run();
+    throw e;
+  }
+  return json({ id: st.id, expected, amount, fees });
+}, 'perm:cod_settle');
+
+route('GET', '/api/cod/settlements', async ({ env }) => {
+  const { results } = await env.DB.prepare(`SELECT s.*, u.name AS user_name, COUNT(p.id) AS parcels, ROUND(SUM(p.amount), 2) AS collected
+    FROM cod_settlements s LEFT JOIN payments p ON p.settlement_id = s.id LEFT JOIN users u ON u.id = s.user_id
+    GROUP BY s.id ORDER BY s.id DESC LIMIT 200`).all();
+  return json(results);
+}, 'perm:cod_settle');
+
+route('GET', '/api/cod/settlements/:id', async ({ env, params }) => {
+  const s = await env.DB.prepare('SELECT s.*, u.name AS user_name FROM cod_settlements s LEFT JOIN users u ON u.id = s.user_id WHERE s.id = ?').bind(int(params.id)).first();
+  if (!s) throw new HttpError(404, 'not_found');
+  const { results } = await env.DB.prepare(`SELECT p.amount, o.id, o.code, o.tracking, c.name AS customer_name, c.phone FROM payments p
+    JOIN orders o ON o.id = p.order_id LEFT JOIN customers c ON c.id = o.customer_id WHERE p.settlement_id = ? ORDER BY o.id`).bind(s.id).all();
+  return json({ ...s, orders: results });
+}, 'perm:cod_settle');
+
+function expenseValues(b) {
+  if (!EXPENSE_CATEGORIES.includes(b.category)) throw new HttpError(400, 'bad_category');
+  const amount = r2(b.amount);
+  if (amount <= 0) throw new HttpError(400, 'bad_amount');
+  return [str(b.spent_at) || todayPP(), b.category, amount, b.method === 'cash' ? 'cash' : 'aba', str(b.note)];
+}
+
+route('GET', '/api/expenses', async ({ env, url, user }) => {
+  const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : todayPP().slice(0, 7);
+  // Staff allowed to add expenses see only the ones they added.
+  const own = user.role !== 'owner';
+  const { results } = await env.DB.prepare(`SELECT e.*, u.name AS user_name FROM expenses e LEFT JOIN users u ON u.id = e.user_id
+    WHERE substr(e.spent_at, 1, 7) = ?${own ? ' AND e.user_id = ?' : ''} ORDER BY e.spent_at DESC, e.id DESC`).bind(month, ...(own ? [user.id] : [])).all();
+  return json({ month, own, expenses: results, total: r2(sum(results.map((e) => e.amount))) });
+}, 'perm:expense_add');
+
+route('POST', '/api/expenses', async ({ req, env, user }) => {
+  const r = await env.DB.prepare('INSERT INTO expenses (spent_at, category, amount, method, note, user_id) VALUES (?, ?, ?, ?, ?, ?) RETURNING id')
+    .bind(...expenseValues(await body(req)), user.id).first();
+  return json(r);
+}, 'perm:expense_add');
+
+route('PATCH', '/api/expenses/:id', async ({ req, env, params }) => {
+  await env.DB.prepare('UPDATE expenses SET spent_at = ?, category = ?, amount = ?, method = ?, note = ? WHERE id = ?')
+    .bind(...expenseValues(await body(req)), int(params.id)).run();
+  return json({ ok: true });
+}, 'owner');
+
+route('DELETE', '/api/expenses/:id', async ({ env, params }) => {
+  const e = await env.DB.prepare('SELECT photo_key FROM expenses WHERE id = ?').bind(int(params.id)).first();
+  if (!e) throw new HttpError(404, 'not_found');
+  await env.DB.prepare('DELETE FROM expenses WHERE id = ?').bind(int(params.id)).run();
+  if (e.photo_key) await env.PHOTOS.delete(e.photo_key);
+  return json({ ok: true });
+}, 'owner');
+
+route('PUT', '/api/expenses/:id/photo', async ({ req, env, params, user }) => {
+  const id = int(params.id);
+  if (user.role !== 'owner') {
+    const e = await env.DB.prepare('SELECT user_id FROM expenses WHERE id = ?').bind(id).first();
+    if (!e || e.user_id !== user.id) throw new HttpError(403, 'owner_only');
+  }
+  if (!(req.headers.get('content-type') || '').startsWith('image/')) throw new HttpError(400, 'not_image');
+  const data = await req.arrayBuffer();
+  if (data.byteLength > 3 * 1024 * 1024) throw new HttpError(413, 'too_big');
+  const old = await env.DB.prepare('SELECT photo_key FROM expenses WHERE id = ?').bind(id).first();
+  if (!old) throw new HttpError(404, 'not_found');
+  const key = `e${id}-${Date.now()}.jpg`;
+  await env.PHOTOS.put(key, data, { httpMetadata: { contentType: 'image/jpeg' } });
+  await env.DB.prepare('UPDATE expenses SET photo_key = ? WHERE id = ?').bind(key, id).run();
+  if (old.photo_key) await env.PHOTOS.delete(old.photo_key);
+  return json({ photo_key: key });
+}, 'perm:expense_add');
+
+// ----- reports (owner) -----
+const monthsBack = (month, n) => {
+  const [y, m] = month.split('-').map(Number);
+  return Array.from({ length: n }, (_, i) => {
+    const d = new Date(Date.UTC(y, m - 1 - i, 1));
+    return d.toISOString().slice(0, 7);
+  });
+};
+
+// Profit & loss on an accrual basis: an order counts in the month it was created (Phnom Penh time),
+// unless cancelled or returned. Expenses count in the month they were spent.
+route('GET', '/api/reports/pnl', async ({ env, url }) => {
+  const month = /^\d{4}-\d{2}$/.test(url.searchParams.get('month') || '') ? url.searchParams.get('month') : todayPP().slice(0, 7);
+  const months = monthsBack(month, 6);
+  const since = months[months.length - 1];
+  const pm = `substr(date(o.created_at, '+7 hours'), 1, 7)`;
+  const live = `o.status NOT IN ('cancelled', 'returned')`;
+  const [sales, cogs, exp, cash, chSales, chCogs] = await Promise.all([
+    env.DB.prepare(`SELECT ${pm} AS m, COUNT(*) AS orders, SUM(o.subtotal - o.discount) AS sales, SUM(o.delivery_fee) AS delivery_fees,
+        SUM(o.delivery_cost) AS delivery_cost FROM orders o WHERE ${live} AND ${pm} >= ? GROUP BY m`).bind(since).all(),
+    env.DB.prepare(`SELECT ${pm} AS m, SUM(oi.qty * oi.unit_cost) AS cogs FROM order_items oi JOIN orders o ON o.id = oi.order_id
+        WHERE ${live} AND ${pm} >= ? GROUP BY m`).bind(since).all(),
+    env.DB.prepare(`SELECT substr(spent_at, 1, 7) AS m, category, SUM(amount) AS amount FROM expenses
+        WHERE substr(spent_at, 1, 7) >= ? GROUP BY m, category`).bind(since).all(),
+    env.DB.prepare(`SELECT p.method, SUM(p.amount) AS amount FROM payments p WHERE substr(p.received_at, 1, 7) = ? GROUP BY p.method
+      UNION ALL SELECT 'cod_fees', -SUM(fees) FROM cod_settlements WHERE substr(received_at, 1, 7) = ?`).bind(month, month).all(),
+    env.DB.prepare(`SELECT o.channel, COUNT(*) AS orders, SUM(o.subtotal - o.discount + o.delivery_fee - o.delivery_cost) AS net_sales
+        FROM orders o WHERE ${live} AND ${pm} = ? GROUP BY o.channel`).bind(month).all(),
+    env.DB.prepare(`SELECT o.channel, SUM(oi.qty * oi.unit_cost) AS cogs FROM order_items oi JOIN orders o ON o.id = oi.order_id
+        WHERE ${live} AND ${pm} = ? GROUP BY o.channel`).bind(month).all(),
+  ]);
+  const at = (rows, m) => rows.results.find((r) => r.m === m) || {};
+  const rows = months.map((m) => {
+    const s = at(sales, m), c = at(cogs, m);
+    const expenses = Object.fromEntries(exp.results.filter((e) => e.m === m).map((e) => [e.category, r2(e.amount)]));
+    const expTotal = r2(sum(Object.values(expenses)));
+    const gross = r2((s.sales || 0) + (s.delivery_fees || 0) - (c.cogs || 0) - (s.delivery_cost || 0));
+    return { month: m, orders: s.orders || 0, sales: r2(s.sales), delivery_fees: r2(s.delivery_fees), cogs: r2(c.cogs),
+      delivery_cost: r2(s.delivery_cost), gross_profit: gross, expenses, expenses_total: expTotal, net_profit: r2(gross - expTotal) };
+  });
+  const cur = rows[0];
+  const channels = chSales.results.map((ch) => {
+    const cg = chCogs.results.find((x) => x.channel === ch.channel)?.cogs || 0;
+    const ads = r2(sum(Object.entries(cur.expenses).filter(([k]) => AD_CHANNEL[k] === ch.channel).map(([, v]) => v)));
+    const gross = r2(ch.net_sales - cg);
+    return { channel: ch.channel, orders: ch.orders, gross_profit: gross, ads, after_ads: r2(gross - ads) };
+  }).sort((a, b) => b.after_ads - a.after_ads);
+  // Ad spend on a channel with no sales this month still shows up as a loss.
+  for (const [k, ch] of Object.entries(AD_CHANNEL))
+    if (cur.expenses[k] && !channels.some((c) => c.channel === ch)) channels.push({ channel: ch, orders: 0, gross_profit: 0, ads: cur.expenses[k], after_ads: -cur.expenses[k] });
+  return json({ month, rows, channels, cash_in: Object.fromEntries(cash.results.filter((r) => r.amount).map((r) => [r.method, r2(r.amount)])) });
+}, 'owner');
+
+// Dead stock and reorder suggestions per SKU.
+route('GET', '/api/reports/stock', async ({ env }) => {
+  const settings = await getSettings(env);
+  const lead = settings.lead_time_days || 20;
+  const [{ results: variants }, { results: lastSale }, { results: firstIn }] = await Promise.all([
+    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1').all(),
+    env.DB.prepare(`SELECT oi.variant_id, MAX(o.created_at) AS at FROM order_items oi JOIN orders o ON o.id = oi.order_id
+      WHERE o.status NOT IN ('cancelled', 'returned') GROUP BY oi.variant_id`).all(),
+    env.DB.prepare(`SELECT variant_id, MIN(created_at) AS at FROM stock_movements WHERE type = 'receive' GROUP BY variant_id`).all(),
+  ]);
+  const ls = Object.fromEntries(lastSale.map((r) => [r.variant_id, r.at]));
+  const fi = Object.fromEntries(firstIn.map((r) => [r.variant_id, r.at]));
+  const daysSince = (sqlDate) => (sqlDate ? Math.floor((Date.now() - Date.parse(sqlDate.replace(' ', 'T') + 'Z')) / 86400e3) : null);
+  const all = variants.map((v) => withForecast(v, settings));
+  const dead = all.filter((v) => v.stock > 0).map((v) => {
+    const idle = daysSince(ls[v.id] || fi[v.id]);
+    return { ...v, last_sale: ls[v.id] || null, idle_days: idle, value: r2(v.stock * v.cost),
+      bucket: idle === null ? null : idle >= 90 ? 90 : idle >= 60 ? 60 : idle >= 30 ? 30 : 0 };
+  }).filter((v) => v.bucket).sort((a, b) => b.value - a.value);
+  // Reorder when the stock left won't last past the lead time; suggest enough for the lead time + 30 days of sales.
+  const reorder = all.filter((v) => v.daily > 0 && v.days_left !== null && v.days_left <= lead).map((v) => ({
+    ...v, lead_time: lead, suggest_qty: Math.max(0, Math.ceil(v.daily * (lead + 30)) - v.forecast),
+  })).filter((v) => v.suggest_qty > 0).sort((a, b) => a.days_left - b.days_left);
+  const buckets = [30, 60, 90].map((d) => ({ days: d, skus: dead.filter((v) => v.bucket === d).length, value: r2(sum(dead.filter((v) => v.bucket === d).map((v) => v.value))) }));
+  return json({ lead_time: lead, dead, buckets, reorder });
+}, 'owner');
+
+// ----- Telegram alerts (PYS-24) -----
+// Token: `npx wrangler secret put TELEGRAM_BOT_TOKEN` (never stored in the database).
+// Chat: picked in Settings from the chats that have messaged the bot; stored as setting telegram_chat_id.
+// TELEGRAM_API can point at a test server; it defaults to Telegram's.
+const tgApi = (env, method) => `${env.TELEGRAM_API || 'https://api.telegram.org'}/bot${env.TELEGRAM_BOT_TOKEN}/${method}`;
+
+async function tgSend(env, text, chatId) {
+  if (!env.TELEGRAM_BOT_TOKEN) return { sent: false, reason: 'no_token' };
+  const chat = chatId || (await env.DB.prepare(`SELECT value FROM settings WHERE key = 'telegram_chat_id'`).first())?.value;
+  if (!chat) return { sent: false, reason: 'no_chat' };
+  const r = await fetch(tgApi(env, 'sendMessage'), {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ chat_id: chat, text, disable_web_page_preview: true }),
+  });
+  if (!r.ok) console.error('telegram', r.status, await r.text());
+  return { sent: r.ok, status: r.status };
+}
+
+export function newOrderMessage(o, lines, customer, user) {
+  return [
+    `🛒 កម្ម៉ង់ថ្មី ${o.code} · ${o.channel}`,
+    `${customer.name || ''} ${customer.phone}${o.province ? ' · ' + o.province : ''}`,
+    ...lines.map((l) => `• ${l.name} ×${l.qty} = $${(l.qty * l.unit_price).toFixed(2)}`),
+    `សរុប $${o.total.toFixed(2)} · ${o.payment_method.toUpperCase()}${o.preorder ? ' · ⚠️ កម្ម៉ង់ទុកមុន' : ''}`,
+    `ដោយ ${user.name}`,
+  ].join('\n');
+}
+
+// Morning summary: yesterday's sales, open orders, stock at risk, shipments due, COD owed for a week or more.
+export async function dailyDigest(env) {
+  const settings = await getSettings(env);
+  const today = todayPP();
+  const yesterday = addDays(today, -1);
+  const pp = `date(o.created_at, '+7 hours')`;
+  const [y, open, eta, cod, variants] = await Promise.all([
+    env.DB.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(o.total), 0) AS sales FROM orders o
+      WHERE o.status NOT IN ('cancelled', 'returned') AND ${pp} = ?`).bind(yesterday).first(),
+    env.DB.prepare(`SELECT status, COUNT(*) AS n FROM orders WHERE status IN ('new', 'confirmed', 'packed') GROUP BY status`).all(),
+    env.DB.prepare(`SELECT code, status, eta FROM purchases WHERE status IN ('ordered', 'warehouse', 'shipping') AND eta IS NOT NULL AND eta <= ? ORDER BY eta`).bind(today).all(),
+    env.DB.prepare(`SELECT COALESCE(courier, '?') AS courier, COUNT(*) AS n, SUM(total - paid_amount) AS amount FROM orders
+      WHERE status IN ('shipped', 'delivered') AND payment_method = 'cod' AND total - paid_amount > 0.005
+      AND created_at <= datetime('now', '-7 days') GROUP BY courier`).all(),
+    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1').all(),
+  ]);
+  const risk = variants.results.map((v) => withForecast(v, settings)).filter((v) => v.runs_out_before_eta || (v.is_low && v.sold_30 > 0))
+    .sort((a, b) => a.stock - b.stock).slice(0, 8);
+  const st = { new: 'ថ្មី', confirmed: 'បានបញ្ជាក់', packed: 'បានវេចខ្ចប់' };
+  const lines = [
+    `☀️ ${settings.shop_name || 'PY Store'} · ${today}`,
+    `ម្សិលមិញ: ${y.n} កម្ម៉ង់ · $${Number(y.sales).toFixed(2)}`,
+  ];
+  if (open.results.length) lines.push(`ត្រូវធ្វើ: ${open.results.map((r) => `${st[r.status]} ${r.n}`).join(' · ')}`);
+  if (risk.length) lines.push('', '📦 ស្តុកត្រូវតាមដាន:', ...risk.map((v) => `• ${v.name_km} ${v.option || ''}: នៅសល់ ${v.stock}${v.runs_out_before_eta ? ` · អស់មុនទំនិញមកដល់ (${v.next_eta})` : ''}`));
+  if (eta.results.length) lines.push('', '🚚 ទំនិញត្រូវមកដល់:', ...eta.results.map((p) => `• ${p.code} · ${p.eta}${p.eta < today ? ' (យឺត)' : ''}`));
+  if (cod.results.length) lines.push('', '💵 COD មិនទាន់ទទួល លើស ៧ ថ្ងៃ:', ...cod.results.map((c) => `• ${c.courier}: ${c.n} កញ្ចប់ · $${Number(c.amount).toFixed(2)}`));
+  return lines.join('\n');
+}
+
+route('GET', '/api/telegram/status', async ({ env }) => {
+  const chat = (await env.DB.prepare(`SELECT value FROM settings WHERE key = 'telegram_chat_id'`).first())?.value || '';
+  return json({ token: !!env.TELEGRAM_BOT_TOKEN, chat_id: chat });
+}, 'owner');
+
+// Chats that have recently messaged the bot, so the owner can pick one without hunting for an id.
+route('GET', '/api/telegram/chats', async ({ env }) => {
+  if (!env.TELEGRAM_BOT_TOKEN) throw new HttpError(400, 'telegram_no_token');
+  const r = await fetch(tgApi(env, 'getUpdates'));
+  const data = await r.json().catch(() => ({}));
+  if (!r.ok || !data.ok) throw new HttpError(502, 'telegram_error');
+  const chats = {};
+  for (const u of data.result || []) {
+    const c = (u.message || u.channel_post || u.my_chat_member || {}).chat;
+    if (c) chats[c.id] = { id: String(c.id), title: c.title || [c.first_name, c.last_name].filter(Boolean).join(' ') || c.username || String(c.id), type: c.type };
+  }
+  return json(Object.values(chats));
+}, 'owner');
+
+route('POST', '/api/telegram/test', async ({ env }) => {
+  const r = await tgSend(env, await dailyDigest(env));
+  if (!r.sent) throw new HttpError(400, 'telegram_' + (r.reason || 'error'));
+  return json(r);
+}, 'owner');
+
+// ----- public catalogue (PYS-25): no login; only names, photos, retail prices and availability -----
+async function catalogOn(env) {
+  const r = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'catalog_enabled'`).first();
+  return r?.value === '1';
+}
+
+route('GET', '/api/public/catalog', async ({ env }) => {
+  if (!(await catalogOn(env))) throw new HttpError(404, 'catalog_off');
+  const s = await getSettings(env);
+  const [{ results: products }, { results: variants }, { results: cats }] = await Promise.all([
+    env.DB.prepare(`SELECT id, name_km, name_en, category_id, photo_key FROM products WHERE active = 1 ORDER BY id DESC`).all(),
+    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1 AND v.retail_price > 0 ORDER BY v.id').all(),
+    env.DB.prepare('SELECT id, name FROM categories ORDER BY name').all(),
+  ]);
+  const byProduct = {};
+  for (const v of variants)
+    (byProduct[v.product_id] ||= []).push({
+      option: v.option, price: v.retail_price,
+      availability: v.stock > 0 ? 'in' : v.incoming > 0 ? 'pre' : 'out',
+      eta: v.stock > 0 ? null : v.next_eta,
+    });
+  return json({
+    shop: { name: s.shop_name, phone: s.shop_phone, messenger: s.shop_messenger, telegram: s.shop_telegram, khr_rate: s.khr_rate },
+    categories: cats,
+    products: products.filter((p) => byProduct[p.id]).map((p) => ({ ...p, variants: byProduct[p.id] })),
+  }, 200, { 'cache-control': 'public, max-age=60' });
+}, 'public');
+
+// Product photos only (keys "p<id>-…" of an active product), and only while the catalogue is on.
+route('GET', '/pub/photo/:key', async ({ env, params }) => {
+  const key = params.key;
+  if (!/^p\d+-\d+\.jpg$/.test(key) || !(await catalogOn(env))) return new Response('Not found', { status: 404 });
+  const owner = await env.DB.prepare('SELECT id FROM products WHERE photo_key = ? AND active = 1').bind(key).first();
+  if (!owner) return new Response('Not found', { status: 404 });
+  const obj = await env.PHOTOS.get(key);
+  if (!obj) return new Response('Not found', { status: 404 });
+  return new Response(obj.body, { headers: { 'content-type': 'image/jpeg', 'cache-control': 'public, max-age=86400' } });
+}, 'public');
+
+// ----- dashboard -----
+route('GET', '/api/dashboard', async ({ env, user }) => {
+  const owner = user.role === 'owner';
+  const settings = await getSettings(env);
+  const pp = `date(o.created_at, '+7 hours')`;
+  const today = todayPP();
+  const month = today.slice(0, 7);
+  const live = `o.status NOT IN ('cancelled', 'returned')`;
+  const profit = owner ? `, ROUND(COALESCE(SUM(${PROFIT_SQL}), 0), 2) AS profit` : '';
+  const period = (cond) => env.DB.prepare(`SELECT COUNT(*) AS orders, COALESCE(SUM(o.total), 0) AS sales ${profit}
+    FROM orders o WHERE ${live} AND ${cond}`);
+  const [t, m, byStatus, byChannel, unpaid, top, variants] = await Promise.all([
+    period(`${pp} = ?`).bind(today).first(),
+    period(`substr(${pp}, 1, 7) = ?`).bind(month).first(),
+    env.DB.prepare(`SELECT status, COUNT(*) AS n FROM orders WHERE status IN ('new', 'confirmed', 'packed', 'shipped', 'delivered') GROUP BY status`).all(),
+    env.DB.prepare(`SELECT o.channel, COUNT(*) AS orders, SUM(o.total) AS sales FROM orders o WHERE ${live} AND substr(${pp}, 1, 7) = ? GROUP BY o.channel ORDER BY sales DESC`).bind(month).all(),
+    env.DB.prepare(`SELECT COUNT(*) AS n, COALESCE(SUM(total - paid_amount), 0) AS amount FROM orders WHERE status IN ('shipped', 'delivered') AND paid_amount < total`).first(),
+    env.DB.prepare(`SELECT v.id AS variant_id, v.sku, v.option, p.id AS product_id, p.name_km, p.name_en, SUM(oi.qty) AS qty, SUM(oi.qty * oi.unit_price) AS sales
+      FROM order_items oi JOIN orders o ON o.id = oi.order_id JOIN variants v ON v.id = oi.variant_id JOIN products p ON p.id = v.product_id
+      WHERE ${live} AND substr(${pp}, 1, 7) = ? GROUP BY v.id ORDER BY qty DESC LIMIT 8`).bind(month).all(),
+    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1').all(),
+  ]);
+  const all = variants.results.map((v) => withForecast(v, settings));
+  const watch = all.filter((v) => v.is_low || v.runs_out_before_eta)
+    .sort((a, b) => (b.runs_out_before_eta - a.runs_out_before_eta) || (a.stock - b.stock)).slice(0, 20);
+  const out = {
+    today: t, month: m, month_key: month,
+    open: Object.fromEntries(byStatus.results.map((r) => [r.status, r.n])),
+    channels: byChannel.results, unpaid, top: top.results,
+    watch: owner ? watch : watch.map(hideCost),
+    incoming_units: sum(all.map((v) => v.incoming)),
+  };
+  if (owner) out.stock_value = r2(sum(all.filter((v) => v.stock > 0).map((v) => v.stock * v.cost)));
+  return json(out);
+});
+
+// ---------- entry ----------
+export default {
+  // 01:00 UTC = 08:00 in Phnom Penh (wrangler.jsonc triggers.crons).
+  async scheduled(event, env, ctx) {
+    ctx.waitUntil(dailyDigest(env).then((text) => tgSend(env, text)));
+  },
+  async fetch(req, env, ctx) {
+    const url = new URL(req.url);
+    if (!url.pathname.startsWith('/api/') && !url.pathname.startsWith('/photo/') && !url.pathname.startsWith('/pub/')) return env.ASSETS.fetch(req);
+    try {
+      const r = routes.find((r) => r.method === req.method && r.re.test(url.pathname));
+      if (!r) throw new HttpError(404, 'not_found');
+      const m = url.pathname.match(r.re);
+      const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(m[i + 1])]));
+      const user = await currentUser(req, env);
+      if (r.access !== 'public' && !user) throw new HttpError(401, 'login_required');
+      if (r.access === 'owner' && user.role !== 'owner') throw new HttpError(403, 'owner_only');
+      if (r.access.startsWith('perm:')) needPerm(user, r.access.slice(5));
+      // Same-origin check on writes: the session cookie must not work from another site.
+      if (req.method !== 'GET') {
+        const origin = req.headers.get('origin');
+        if (origin && origin !== url.origin) throw new HttpError(403, 'bad_origin');
+      }
+      return await r.handler({ req, env, url, user, params, ctx });
+    } catch (e) {
+      if (e instanceof HttpError) return json({ error: e.message, ...(e.extra || {}) }, e.status);
+      console.error(e);
+      return json({ error: 'server_error' }, 500);
+    }
+  },
+};

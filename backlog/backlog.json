@@ -1,0 +1,768 @@
+{
+  "project": "PY Store",
+  "prefix": "PYS",
+  "statuses": [
+    "Backlog",
+    "To Do",
+    "In Progress",
+    "Blocked",
+    "In Review",
+    "Done"
+  ],
+  "epics": {
+    "OPS": "Business setup (outside the app)",
+    "P1": "Phase 1 — Core: stock, pricing, orders",
+    "P2": "Phase 2 — Money: COD, expenses, profit",
+    "P3": "Phase 3 — Growth: wholesale, printing, alerts"
+  },
+  "stories": [
+    {
+      "key": "PYS-1",
+      "epic": "P1",
+      "type": "story",
+      "status": "Done",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "App skeleton: Cloudflare Worker + D1 + R2, Khmer/English, PWA",
+      "description": "Mobile-first web app in PY-Store/app. Worker serves the API, static files from public/. Khmer first with an English toggle. Installable on the phone home screen.",
+      "subtasks": [
+        {
+          "title": "wrangler.jsonc, package.json, D1 + R2 bindings",
+          "done": true
+        },
+        {
+          "title": "Schema migration 0001_init.sql",
+          "done": true
+        },
+        {
+          "title": "Router, JSON errors, same-origin check on writes",
+          "done": true
+        },
+        {
+          "title": "Khmer/English dictionary with parity test",
+          "done": true
+        },
+        {
+          "title": "Manifest + icon (add to home screen)",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-2",
+      "epic": "P1",
+      "type": "story",
+      "status": "Done",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "Logins: owner + staff, staff cannot see cost, profit, suppliers or purchases",
+      "description": "First visit creates the owner account. Owner adds staff in Settings. PBKDF2 passwords, 30-day HttpOnly session cookie.",
+      "subtasks": [
+        {
+          "title": "First-run owner setup",
+          "done": true
+        },
+        {
+          "title": "Login / logout / change own password",
+          "done": true
+        },
+        {
+          "title": "Owner: add, disable, reset staff",
+          "done": true
+        },
+        {
+          "title": "Hide cost, last ¥ price, supplier, 1688 link and profit from staff",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-3",
+      "epic": "P1",
+      "type": "story",
+      "status": "Done",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "Products & SKUs with variants, photos, 1688 link, categories, suppliers",
+      "description": "One SKU per variant (color/size). Photos resized on the phone before upload to R2. Category-level margin settings.",
+      "subtasks": [
+        {
+          "title": "Product form with variant rows (auto SKU)",
+          "done": true
+        },
+        {
+          "title": "Photo upload (resized to 1000px JPEG)",
+          "done": true
+        },
+        {
+          "title": "Categories with their own margin / markup",
+          "done": true
+        },
+        {
+          "title": "Suppliers list (1688, Pinduoduo, Taobao, agent, local)",
+          "done": true
+        },
+        {
+          "title": "Hide (archive) a product, keeping its history",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-4",
+      "epic": "P1",
+      "type": "story",
+      "status": "Done",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "Purchases from China with automatic landed cost per unit",
+      "description": "Purchase = one batch shipped together. (goods + China shipping) × agent fee ÷ ¥ rate + freight/fees shared by weight or value, ÷ good units. Receiving adds good units to stock and updates the weighted-average cost.",
+      "subtasks": [
+        {
+          "title": "Purchase form with live landed-cost preview",
+          "done": true
+        },
+        {
+          "title": "Receive: counted + damaged units, stock in, average cost",
+          "done": true
+        },
+        {
+          "title": "Suggested retail/wholesale prices + 'apply suggested prices'",
+          "done": true
+        },
+        {
+          "title": "Unit tests for the landed-cost formula (matches proposal example $2.16)",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-5",
+      "epic": "P1",
+      "type": "story",
+      "status": "Done",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "Incoming pipeline with ETA and stock forecast (reorder flow)",
+      "description": "Requested 2026-12-10. Each purchase moves Ordered → At China warehouse → Shipping → Received, with an ETA. Each SKU shows On hand + Incoming = Forecast, next ETA, sold in 30 days, days left, and warns when it runs out before the next shipment lands. 'Reorder' starts a purchase prefilled with the SKU, last ¥ price, supplier and ~30 days of sales.",
+      "subtasks": [
+        {
+          "title": "ETA + pipeline statuses on purchases",
+          "done": true
+        },
+        {
+          "title": "Per-SKU incoming, forecast, days left, runs-out-before-ETA",
+          "done": true
+        },
+        {
+          "title": "Incoming-by-item list on the Purchases page",
+          "done": true
+        },
+        {
+          "title": "Reorder button (dashboard, product page) → prefilled purchase",
+          "done": true
+        },
+        {
+          "title": "Dashboard 'stock to watch' list",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-6",
+      "epic": "P1",
+      "type": "story",
+      "status": "Done",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "Stock ledger: every change is a movement (sale, cancel, return, damage, sample, recount)",
+      "description": "Stock is never typed in; it is the sum of movements, so it can be audited. Owner can stock-in opening stock with cost, mark damage/samples, or recount.",
+      "subtasks": [
+        {
+          "title": "stock_movements table + history on product page",
+          "done": true
+        },
+        {
+          "title": "Adjust dialog: stock in, recount, damage, sample, return",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-7",
+      "epic": "P1",
+      "type": "story",
+      "status": "Done",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "Orders from Facebook / TikTok / Khmer24 with status flow and customer message",
+      "description": "Fast entry: phone → returning-customer autofill → search items → delivery & payment. Status New → Confirmed → Packed → Shipped → Delivered → Paid; Cancel/Return puts stock back. Oversell is blocked unless saved as a pre-order. 'Copy message' makes a Khmer confirmation to paste into Messenger/Telegram.",
+      "subtasks": [
+        {
+          "title": "New-order screen with retail/wholesale tier",
+          "done": true
+        },
+        {
+          "title": "Stock check + pre-order option",
+          "done": true
+        },
+        {
+          "title": "Order page: status steps, edit delivery/payment, history of who did what",
+          "done": true
+        },
+        {
+          "title": "Khmer customer message (copy to clipboard)",
+          "done": true
+        },
+        {
+          "title": "Profit per order (owner only)",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-8",
+      "epic": "P1",
+      "type": "story",
+      "status": "Done",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Customers (phone = ID) and Phase 1 dashboard",
+      "description": "Customer list with orders, spend, last order; wholesale tag. Dashboard: sales today/month, profit, unpaid COD, stock value, open orders by status, stock to watch, best sellers, sales by channel.",
+      "subtasks": [
+        {
+          "title": "Customer list + detail + edit",
+          "done": true
+        },
+        {
+          "title": "Dashboard",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-9",
+      "epic": "P1",
+      "type": "story",
+      "status": "In Review",
+      "priority": "High",
+      "owner": "You",
+      "title": "Try Phase 1 on your phone and computer (local) and give feedback",
+      "description": "Run `npm run dev` in PY-Store/app, open http://localhost:8787 and walk through: create owner → add a category and supplier → add a product → make a purchase with ETA → receive it → make an order → copy message. File anything wrong with /defect, anything you want different with /change.",
+      "subtasks": [
+        {
+          "title": "End-to-end API test passed locally (Claude, 2026-12-10)",
+          "done": true
+        },
+        {
+          "title": "Headless phone-size click-through of every screen, Khmer + English, no JS errors (Claude, 2026-12-10)",
+          "done": true
+        },
+        {
+          "title": "Owner walks through every screen",
+          "done": false
+        },
+        {
+          "title": "A staff member tries order entry on a phone",
+          "done": false
+        }
+      ]
+    },
+    {
+      "key": "PYS-10",
+      "epic": "P1",
+      "type": "story",
+      "status": "Blocked",
+      "priority": "High",
+      "owner": "You",
+      "title": "Deploy to Cloudflare (private URL)",
+      "description": "Blocked on you: wrangler is not logged in on this Mac. Steps: `npx wrangler login` → `npx wrangler d1 create py-store` (copy the id into wrangler.jsonc) → `npx wrangler r2 bucket create py-store-photos` → `npm run deploy`. Claude asks before each outward step.",
+      "depends_on": [
+        "PYS-9"
+      ],
+      "subtasks": [
+        {
+          "title": "wrangler login (you)",
+          "done": false
+        },
+        {
+          "title": "Create D1 database + R2 bucket",
+          "done": false
+        },
+        {
+          "title": "Deploy, then create the owner account on the live URL",
+          "done": false
+        },
+        {
+          "title": "Telegram: create bot with @BotFather, store token as secret TELEGRAM_BOT_TOKEN (optional)",
+          "done": false
+        },
+        {
+          "title": "Optional: custom domain (e.g. store.pydigital.dev)",
+          "done": false
+        }
+      ]
+    },
+    {
+      "key": "PYS-11",
+      "epic": "P1",
+      "type": "story",
+      "status": "In Review",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "Hardening before going live",
+      "description": "Gaps found while building Phase 1.",
+      "subtasks": [
+        {
+          "title": "Limit login attempts (lock after 10 wrong passwords for 15 min)",
+          "done": true
+        },
+        {
+          "title": "Round stored profit/average cost to cents on display everywhere",
+          "done": true
+        },
+        {
+          "title": "Edit an order's items after saving (today: cancel and re-create)",
+          "done": true
+        },
+        {
+          "title": "Daily D1 backup export (Time Travel is 30 days; add a weekly export)",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-12",
+      "epic": "OPS",
+      "type": "task",
+      "status": "To Do",
+      "priority": "High",
+      "owner": "You",
+      "title": "Choose one sourcing agent and one forwarder; get rates in writing",
+      "description": "Their agent fee %, freight per kg and per CBM, transit days (sea/land/air), and who pays China domestic shipping. These become the defaults in Settings.",
+      "subtasks": [
+        {
+          "title": "Compare 2–3 agents/forwarders",
+          "done": false
+        },
+        {
+          "title": "Put fee %, ¥ rate and freight into Settings",
+          "done": false
+        }
+      ]
+    },
+    {
+      "key": "PYS-13",
+      "epic": "OPS",
+      "type": "task",
+      "status": "To Do",
+      "priority": "High",
+      "owner": "You",
+      "title": "Test batch: 5–10 products in small quantities",
+      "description": "Confirms the real landed cost and which products sell before big orders. Enter it as the first purchase in the app.",
+      "depends_on": [
+        "PYS-12"
+      ],
+      "subtasks": [
+        {
+          "title": "Pick products",
+          "done": false
+        },
+        {
+          "title": "Order + record as purchase with ETA",
+          "done": false
+        },
+        {
+          "title": "Receive and compare real vs. expected landed cost",
+          "done": false
+        }
+      ]
+    },
+    {
+      "key": "PYS-14",
+      "epic": "OPS",
+      "type": "task",
+      "status": "To Do",
+      "priority": "Medium",
+      "owner": "You",
+      "title": "Separate ABA business account / KHQR for the shop",
+      "description": "Keeps shop money apart from personal money; needed for clean COD and payment reconciliation in Phase 2.",
+      "subtasks": []
+    },
+    {
+      "key": "PYS-15",
+      "epic": "OPS",
+      "type": "task",
+      "status": "Backlog",
+      "priority": "Medium",
+      "owner": "You",
+      "title": "Shop pages and listings: Facebook page, TikTok, Khmer24",
+      "description": "Same shop name and logo everywhere: PY Store - ហាង ភីវ៉ាយ.",
+      "subtasks": [
+        {
+          "title": "Facebook page",
+          "done": false
+        },
+        {
+          "title": "TikTok account",
+          "done": false
+        },
+        {
+          "title": "Khmer24 shop",
+          "done": false
+        }
+      ]
+    },
+    {
+      "key": "PYS-16",
+      "epic": "OPS",
+      "type": "task",
+      "status": "Backlog",
+      "priority": "Low",
+      "owner": "You",
+      "title": "Ask the GDT about tax registration before wholesale starts",
+      "description": "Local shops will ask for invoices once wholesale begins.",
+      "subtasks": []
+    },
+    {
+      "key": "PYS-17",
+      "epic": "P2",
+      "type": "story",
+      "status": "In Review",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "COD settlement with delivery companies",
+      "description": "Record each payout from J&T / VET / rider ('paid us $X on date'), tick the parcels it covers, and see what each courier still owes. Fees deducted by the courier recorded as delivery cost.",
+      "subtasks": [
+        {
+          "title": "payments table: every money-in is a row (cash / ABA / COD), backfilled from existing orders",
+          "done": true
+        },
+        {
+          "title": "COD settlement: tick a courier's parcels, enter what arrived, difference = courier fees split per parcel",
+          "done": true
+        },
+        {
+          "title": "Owed-by-courier summary",
+          "done": true
+        },
+        {
+          "title": "Settlement history",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-18",
+      "epic": "P2",
+      "type": "story",
+      "status": "In Review",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "Expenses with categories and receipt photos",
+      "description": "Ads (Facebook / TikTok / Khmer24), packaging, delivery, rent, salary, utilities, platform fees, other. Owner only.",
+      "subtasks": [
+        {
+          "title": "expenses table + list by month",
+          "done": true
+        },
+        {
+          "title": "Add / edit / delete expense, receipt photo",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-19",
+      "epic": "P2",
+      "type": "story",
+      "status": "In Review",
+      "priority": "High",
+      "owner": "Claude",
+      "title": "Monthly profit & loss and better dashboard",
+      "description": "Sales − cost of goods − delivery − expenses = profit, by month and by channel; ad spend per channel vs. sales.",
+      "depends_on": [
+        "PYS-18"
+      ],
+      "subtasks": [
+        {
+          "title": "P&L by month: sales, delivery, cost of goods, gross profit, expenses by category, net profit",
+          "done": true
+        },
+        {
+          "title": "Channel profitability: gross profit minus that channel's ad spend",
+          "done": true
+        },
+        {
+          "title": "Cash received this month by method",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-20",
+      "epic": "P2",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Dead-stock report and reorder suggestions",
+      "description": "Items not sold in 30/60/90 days with money tied up; reorder suggestion from sales speed and shipping lead time (uses PYS-5 forecast).",
+      "subtasks": [
+        {
+          "title": "Dead stock: days since last sale, money tied up, 30/60/90-day buckets",
+          "done": true
+        },
+        {
+          "title": "Reorder list: lead-time setting, reorder when days left ≤ lead time, suggested quantity",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-21",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Wholesale: price list by tier, minimum quantities, credit for shops",
+      "description": "Shop customers with a credit limit and balance owed; shareable price list.",
+      "subtasks": [
+        {
+          "title": "Credit limit per shop (owner only); staff blocked over limit, owner can override; COD not limited",
+          "done": true
+        },
+        {
+          "title": "Customer balance owed; Retail/Wholesale filter",
+          "done": true
+        },
+        {
+          "title": "Receive a payment → applied to oldest unpaid orders first",
+          "done": true
+        },
+        {
+          "title": "Price list (retail / wholesale): print or copy as text, availability + ETA",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-22",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Invoices and receipts in Khmer and English (print / PDF)",
+      "description": "Separate Khmer and English versions, never mixed on one document.",
+      "subtasks": [
+        {
+          "title": "Invoice / receipt page from an order (receipt once fully paid)",
+          "done": true
+        },
+        {
+          "title": "Khmer or English document, never mixed; print layout",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-23",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Parcel labels and packing list printing",
+      "description": "Label with order code, customer, phone, province, COD amount.",
+      "subtasks": [
+        {
+          "title": "100 × 75 mm labels for New / Confirmed / Packed orders, untick to skip",
+          "done": true
+        },
+        {
+          "title": "COD amount, balance due or PAID; sender line; Khmer",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-24",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Telegram bot alerts: new order, low stock, shipment ETA today, overdue COD",
+      "description": "",
+      "subtasks": [
+        {
+          "title": "New-order alert (sent after the response, never slows saving)",
+          "done": true
+        },
+        {
+          "title": "08:00 morning summary: yesterday's sales, orders to do, stock at risk, shipments due/late, COD owed 7+ days",
+          "done": true
+        },
+        {
+          "title": "Settings: find chat, choose it, send test summary",
+          "done": true
+        },
+        {
+          "title": "Tested against a fake Telegram server locally",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-25",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Low",
+      "owner": "Claude",
+      "title": "Public catalogue page customers can browse",
+      "description": "Read-only product list with prices and an order button that opens Messenger/Telegram.",
+      "subtasks": [
+        {
+          "title": "/shop page (Khmer/English): photos, $ and ៛ prices, in stock / pre-order + ETA / sold out",
+          "done": true
+        },
+        {
+          "title": "Off by default; never exposes stock counts, cost, supplier or receipts",
+          "done": true
+        },
+        {
+          "title": "Order button copies a Khmer message and opens Messenger/Telegram; links must be https",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-26",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Low",
+      "owner": "Claude",
+      "title": "Listing helper: copy-ready post text for Facebook / TikTok / Khmer24",
+      "description": "From a product: Khmer caption, price in $ and ៛, variants, and photos to download.",
+      "subtasks": [
+        {
+          "title": "Copy post text: Khmer caption, every variant's $ and ៛ price, availability, contacts, hashtags",
+          "done": true
+        },
+        {
+          "title": "Download photo button",
+          "done": true
+        }
+      ]
+    },
+    {
+      "key": "PYS-27",
+      "epic": "P1",
+      "type": "Story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Permissions per role: owner chooses what staff can do",
+      "description": "From Q4 (\"manage based on role/permission\"). The owner ticks, per staff member, what they can do: change prices/discounts, cancel or return orders, pre-order, receive shop payments, adjust stock (no stock-in with cost), add expenses (see only their own), collect COD from couriers. New staff get the first four, which is how the app worked before. Enforced in the Worker; cost, supplier, purchases and profit stay hidden whatever is ticked. Migration 0005_permissions.sql.",
+      "subtasks": [
+        {
+          "title": "Migration 0005: users.perms",
+          "done": true
+        },
+        {
+          "title": "Worker: permission list, checks on orders, stock, expenses, COD, shop payments",
+          "done": true
+        },
+        {
+          "title": "Settings → Users: Permissions dialog and summary per staff member",
+          "done": true
+        },
+        {
+          "title": "Screens follow permissions (locked price, no discount/cancel, money tabs, stock dialog)",
+          "done": true
+        },
+        {
+          "title": "Khmer + English text; unit test for defaults and UI/server list match",
+          "done": true
+        },
+        {
+          "title": "API checks (37) and phone click-through in Khmer and English",
+          "done": true
+        }
+      ],
+      "created": "2026-12-10"
+    }
+  ],
+  "questions": [
+    {
+      "id": "Q1",
+      "about": "PYS-12",
+      "question": "Does your agent/forwarder charge freight per kg or per CBM?",
+      "suggested": "Per kg for small items. The app already supports both: share freight by weight (kg) or by goods value.",
+      "answer": "Per kg",
+      "answered": "2026-12-10"
+    },
+    {
+      "id": "Q2",
+      "about": "PYS-10",
+      "question": "Which address should the app live at once deployed?",
+      "suggested": "A subdomain of your existing domain, e.g. store.pydigital.dev (private, login required).",
+      "answer": "store.pydigital.dev",
+      "answered": "2026-12-10"
+    },
+    {
+      "id": "Q3",
+      "about": "PYS-7",
+      "question": "Should staff be allowed to change an item's price when taking an order (bargaining)?",
+      "suggested": "Yes (current behaviour); the owner sees the profit on every order.",
+      "answer": "Yes, staff can change price when bargaining",
+      "answered": "2026-12-10"
+    },
+    {
+      "id": "Q4",
+      "about": "PYS-18",
+      "question": "Should staff be able to add expenses (e.g. packaging they bought), or only the owner?",
+      "suggested": "Owner only for now (current behaviour); staff tell the owner.",
+      "answer": "Let it be managed by role/permission",
+      "answered": "2026-12-10"
+    }
+  ],
+  "log": [
+    {
+      "date": "2026-12-10",
+      "text": "Phase 1 built (PYS-1 to PYS-8) and tested end to end locally. Incoming pipeline with ETA + forecast added on request (PYS-5). Backlog and slash commands set up."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "PYS-11: login lock after 10 wrong passwords (15 min), Edit items on orders until shipped (stock moves by the difference), profit rounded to cents, npm run backup (tested locally; live backup needs wrangler login). Edit-items screen not yet clicked through in a browser."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "PYS-17..20 (Phase 2): payments ledger, COD settlement with courier fees split per parcel, expenses with receipt photos, 6-month P&L, channel profit after ads, dead-stock and reorder report (lead-time setting). Migration 0003. API tested; every screen clicked through headless in Khmer and English with no errors. Fixed: idle toast showed as a dark pill; cramped item column on phones."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "PYS-21..23: wholesale credit limits, customer payments (oldest first), price list; Khmer/English invoices & receipts; parcel labels. Migration 0004. Caught in print preview: unpaid non-COD orders printed as PAID on labels — fixed; print layout kept an empty side column — fixed."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "PYS-24..26: Telegram alerts + 08:00 digest (cron), public catalogue /shop (off by default), copy-ready post text. Security checks: catalogue exposes no stock/cost/supplier, receipts not reachable publicly, public links must be https. Bug caught: Khmer hashtags lost vowel marks — fixed. Full regression click-through clean in Khmer and English. All Claude-owned backlog items are now In Review."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "Clean stop: user request; all Claude-owned items In Review, waiting on user review, questions and deploy"
+    },
+    {
+      "date": "2026-12-10",
+      "text": "Questions Q1-Q4 answered; Q4 adds a permissions story"
+    },
+    {
+      "date": "2026-12-10",
+      "text": "PYS-27 built: per-staff permissions (7 switches, defaults = previous behaviour), enforced in the Worker. 37 API checks + click-through km/en pass. Bugs caught: stock Adjust button not wired for staff; permission label wrapping. Needs remote migration 0005 at deploy."
+    }
+  ]
+}
