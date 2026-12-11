@@ -3,15 +3,15 @@ Resume PY Store (folder: P Work/PY-Store).
 **Read first:** `PY-Store/CLAUDE.md` (now has UI rules from the owner), then `node backlog/board.mjs`.
 
 ## Where things stand
-- **Live:** https://store.pydigital.dev, last deployed 2026-12-10.
+- **Live:** https://store.pydigital.dev, last deployed 2026-12-11 (version a5122557).
   - D1 `py-store` and R2 `py-store-photos`, both APAC
-  - migrations 0001–0006 applied
+  - migrations 0001–0007 applied (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
   - owner account created
   - Telegram bot secret set and chat connected; 08:00 summary cron active
   - first live backup: `app/backups/py-store-2026-12-10.sql` (kept out of git)
 - **Code:** in git at github.com/thonpi/py-store (branch `main`). The user commits and pushes.
   - Claude never adds itself to commits: no Co-Authored-By, no "Generated with".
-- **Built 2026-12-11, local only, NOT committed, NOT deployed:** PYS-31 to PYS-37, all In Review.
+- **Built, committed and deployed 2026-12-11:** PYS-31 to PYS-37, all In Review (live).
   - **PYS-32, USD + riel only:** yuan removed from Settings and purchases; every order keeps its own riel rate (`orders.khr_rate`).
   - **PYS-33, purchase batches:**
     - one product per batch, one line per option, entered as items + total grams + total $; per-item figures are worked out
@@ -38,15 +38,17 @@ Resume PY Store (folder: P Work/PY-Store).
   - **Migration `0007_batches_usd.sql`:**
     - tested against seeded old-style data (old yuan purchase plus a stock-out): converts it to USD lines, cost lines and batches
     - the Worker builds batch balances on the first request
-  - **Tests, all passing:** `npm test` (8 checks); `npm run test:acceptance` (183 API + 112 screen checks), including a final pre-production audit round (edge-case scenarios + phone screen sweep, owner and staff).
+- **Built 2026-12-11, NOT yet committed/deployed (PYS-38, In Review) + cash flow:**
+  - P&L shows cash out (supplier payments by payment date + batch costs + expenses) and net cash; stock is never an expense
+  - supplier payments per batch (deposit/balance, ABA/cash), owed on the dashboard; new batches can record "paid now"
+  - pre-orders waiting on a batch are listed on it; Telegram message when a batch with waiting pre-orders is received
+  - nightly backup to R2 `_backups/` (30 kept), list + download + "back up now" in Settings
+  - **Migration `0008_supplier_payments.sql` must be applied live** (it records each existing batch as fully paid on its order date)
+  - **Tests, all passing:** `npm test` (8 checks); `npm run test:acceptance` (206 API + 112 screen checks), including a final pre-production audit round (edge-case scenarios + phone screen sweep, owner and staff).
 - **Local dev data** in `app/.wrangler/` is test data (login owner / secret123). The live site has its own data.
 
 ## Next items, in order
-1. The user reviews the local build and commits. Then, **after asking**:
-   - `npm run backup` (live, before the migration)
-   - `npm run db:migrate` (applies 0007)
-   - `npm run deploy`
-   - check the live purchase, product and settings pages
+1. The user uses the live app with the new batches flow; fix what comes in. Every deploy, after asking: backup, `npm run db:migrate` if a new migration, `npm run deploy`.
 2. **PYS-9, user review:** fix what comes in through `/defect` and `/change`; move In Review items to Done as they're accepted.
 3. **Maintainability follow-up:** about 16 hand-written number inputs remain in tables in `app.js`. Move them to `numField` / shared row pieces when those screens are touched. Consider splitting `app.js` by screen.
 
@@ -62,4 +64,4 @@ Resume PY Store (folder: P Work/PY-Store).
 ## Start with
 `/tracker`, then `/run`. Open Claude Code in the PY-Store folder so the project commands load.
 
-Stopped: 2026-12-11 (+07), mid-session handover after building PYS-31 to 37.
+Stopped: 2026-12-11 (+07), after building PYS-38 + cash flow (waiting for commit, then backup → migration 0008 → deploy).

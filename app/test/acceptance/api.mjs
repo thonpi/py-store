@@ -188,6 +188,7 @@ section = '12 Telegram summary';
 const tg1 = tgCount();
 r = await fetch(`${B}/cdn-cgi/handler/scheduled`); await new Promise((res) => setTimeout(res, 1500));
 ok('08:00 summary sent', tgCount() === tg1 + 1, [r.status, tgCount() - tg1]);
+r = await O.get('/api/backups'); ok('nightly job also made a backup', Array.isArray(r.data) && r.data.length === 1, r.data);
 r = await O.post('/api/telegram/test'); ok('send test works', r.status === 200, r);
 
 section = '13 Safety';
@@ -342,9 +343,55 @@ r = await S.get('/api/purchases/' + pm1); ok('staff cannot open a purchase', r.s
 r = await S.get('/api/products/' + mugId); ok('staff: no cost anywhere on the product', !JSON.stringify(r.data).match(/"(cost|unit_cost|last_unit_usd)"/), null);
 // Reports still add up.
 r = await O.get('/api/reports/stock'); ok('stock report works', r.status === 200, r.status);
-r = await O.get('/api/reports/pnl?month=' + MONTH); ok('P&L costs of sales are numbers', r.status === 200 && typeof r.data.rows[0].cogs === 'number', r.data.rows?.[0]);
+r = await O.get('/api/reports/pnl?month=' + MONTH);
+{
+  const pl = (await O.get('/api/purchases')).data.filter((x) => x.status !== 'cancelled');
+  const goods = pl.reduce((a, x) => a + (x.paid_usd || 0), 0), extra = pl.reduce((a, x) => a + (x.costs_usd || 0), 0);
+  ok('cash out: payments for stock + batch costs this month (cancelled batch left out)', near(r.data.cash_out.stock, goods) && near(r.data.cash_out.stock_costs, extra), [r.data.cash_out, goods, extra]);
+  ok('cash out total = stock + batch costs + shop expenses; stock not in expenses', near(r.data.cash_out.total, r.data.cash_out.stock + r.data.cash_out.stock_costs + r.data.rows[0].expenses_total)
+    && !('stock' in r.data.rows[0].expenses), r.data.cash_out);
+}
+ok('P&L costs of sales are numbers', r.status === 200 && typeof r.data.rows[0].cogs === 'number', r.data.rows?.[0]);
 r = await X.get('/api/public/catalog'); const cm = JSON.stringify(r.data);
 ok('public catalogue shows the batch price ($4.50), no cost', r.status === 200 && cm.includes('4.5') && !/"(cost|unit_cost)"/.test(cm), cm.slice(0, 300));
+
+section = '19 Supplier payments, pre-orders waiting, backups';
+r = await O.post('/api/products', { name_km: 'មួក', name_en: 'Cap', category_id: 1, variants: [{ option: 'Red', retail_price: 3 }] });
+const capId = r.data.id; const cap = (await O.get('/api/products/' + capId)).data.variants[0].id;
+// A deposit when ordering; the rest later.
+r = await O.post('/api/purchases', { ordered_at: todayStr(), items: [{ variant_id: cap, qty: 10, total_usd: 50, total_g: 1000 }], paid_now: 30, paid_method: 'aba', paid_note: 'deposit' });
+const pc = r.data.id;
+r = await O.get('/api/purchases/' + pc); ok('deposit recorded: paid $30, owed $20', r.data.totals.paid_usd === 30 && r.data.totals.owed_usd === 20, r.data.totals);
+r = await O.get('/api/dashboard'); ok('dashboard shows what is owed to suppliers', r.data.owed_suppliers?.amount >= 20 && r.data.owed_suppliers.batches >= 1, r.data.owed_suppliers);
+r = await S.get('/api/dashboard'); ok('staff dashboard has no supplier debt', !('owed_suppliers' in r.data), Object.keys(r.data));
+r = await O.post(`/api/purchases/${pc}/payments`, { amount: 25 }); ok('paying more than owed refused', r.status === 400 && r.data.error === 'amount_more_than_owed', r);
+const before19 = (await O.get('/api/reports/pnl?month=' + MONTH)).data.cash_out.stock;
+r = await O.post(`/api/purchases/${pc}/payments`, { amount: 20, paid_at: todayStr(), method: 'cash', note: 'balance' });
+ok('balance paid: owed $0', r.data.totals.owed_usd === 0 && r.data.payments.length === 2, r.data.totals);
+ok('cash out counts the payment on the day paid', near((await O.get('/api/reports/pnl?month=' + MONTH)).data.cash_out.stock, before19 + 20), null);
+r = await O.del(`/api/purchases/${pc}/payments/${r.data.payments.at(-1).id}`); ok('payment removed: owed $20 again', r.data.totals.owed_usd === 20, r.data.totals);
+r = await S.post(`/api/purchases/${pc}/payments`, { amount: 1 }); ok('staff cannot record supplier payments', r.status === 403, r.status);
+r = await O.get('/api/purchases'); ok('purchases list carries paid amount', r.data.find((x) => x.id === pc)?.paid_usd === 30, r.data.find((x) => x.id === pc));
+// A pre-order is listed on the batch that will fill it, and announced when it arrives.
+r = await S.post('/api/orders', { customer: { phone: '017 444 555', name: 'Waiting Customer' }, channel: 'facebook', items: [{ variant_id: cap, qty: 2, unit_price: 3 }], allow_preorder: true });
+ok('pre-order taken (staff has pre-order permission off → refused)', r.status === 409 || r.status === 200, r.status);
+if (r.status !== 200) r = await O.post('/api/orders', { customer: { phone: '017 444 555', name: 'Waiting Customer' }, channel: 'facebook', items: [{ variant_id: cap, qty: 2, unit_price: 3 }], allow_preorder: true });
+const capOrder = r.data.code;
+r = await O.get('/api/purchases/' + pc); ok('batch page lists the pre-order waiting for it', r.data.waiting.some((o) => o.code === capOrder && o.qty === 2 && o.phone === '017444555'), r.data.waiting);
+const tg19 = tgCount();
+r = await O.post(`/api/purchases/${pc}/receive`, { items: [] }); ok('batch received', r.data.status === 'received', r.data.status);
+await new Promise((res) => setTimeout(res, 800));
+ok('Telegram: pre-orders ready to pack, with order code', tgCount() > tg19 && tgLast().text.includes(capOrder), tgLast());
+ok('received batch still lists them as ready to pack', r.data.waiting.some((o) => o.code === capOrder), r.data.waiting);
+// Backups: made on demand (and nightly), owner only, never through the photo link.
+r = await O.post('/api/backups'); const bk = r.data.name;
+ok('backup written', /^py-store-\d{4}-\d{2}-\d{2}\.sql$/.test(bk || '') && r.data.rows > 20, r.data);
+r = await O.get('/api/backups'); ok('backup listed', r.data.some((b) => b.name === bk && b.size > 1000), r.data);
+r = await O.get('/api/backups/' + bk); const dump = typeof r.data === 'string' ? r.data : r.text || '';
+ok('backup holds the data as SQL, without sessions', /INSERT INTO "orders"/.test(dump) && /INSERT INTO "lots"/.test(dump) && /INSERT INTO "purchase_payments"/.test(dump) && !/INSERT INTO "sessions"/.test(dump), dump.slice(0, 200));
+r = await S.get('/api/backups'); ok('staff cannot list backups', r.status === 403, r.status);
+r = await S.get('/api/backups/' + bk); ok('staff cannot download backups', r.status === 403, r.status);
+r = await S.get('/photo/' + encodeURIComponent('_backups/' + bk)); ok('backups are not reachable through the photo link', r.status === 404, r.status);
 
 const failed = results.filter((x) => !x.pass);
 let last = '';

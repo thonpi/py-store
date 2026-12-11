@@ -878,6 +878,18 @@
       "description": "",
       "subtasks": [],
       "created": "2026-12-11"
+    },
+    {
+      "key": "PYS-38",
+      "epic": "P1",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Operations: nightly backups (30 kept, download in Settings), pre-orders waiting/ready on the batch + Telegram on arrival, supplier payments (deposit/balance, owed on dashboard, cash flow by payment date)",
+      "description": "",
+      "subtasks": [],
+      "created": "2026-12-11"
     }
   ],
   "questions": [
@@ -978,6 +990,14 @@
     {
       "date": "2026-12-11",
       "text": "Final pre-production audit 2026-12-11: fixed stuck blur after fast navigation, hidden buttons showing (Save all), phone layouts (order lines, product tables, reorder, dashboard, supplier/cost-type rows), search keystrokes lost while loading, cost box overwritten once batches exist, dead-stock value per batch; receipt photo button in Khmer. Added 34 edge-case API checks. 8 unit / 183 API / 112 screen checks pass."
+    },
+    {
+      "date": "2026-12-11",
+      "text": "Deployed 2026-12-11 (version a5122557): migration 0007 applied live after backup backups/py-store-2026-12-11.sql; batches built (1 lot, matches stock). PYS-31..37 live, In Review."
+    },
+    {
+      "date": "2026-12-11",
+      "text": "PYS-38 built and tested (8 unit / 206 API / 112 screen). Migration 0008_supplier_payments.sql (tested on seeded old data) must be applied live. Also: cash flow on P&L."
     }
   ]
 }

@@ -147,7 +147,7 @@ await o.click('[data-saveall=supt]');
 await o.waitForTimeout(900);
 const sups = await o.evaluate(() => fetch('/api/suppliers').then((r) => r.json()));
 ok('save all saved the edited row', sups.find((x) => x.id === 1)?.contact === 'WeChat yiwu01' && sups.some((x) => x.name === 'Guangzhou Toys'), sups);
-ok('table cells stay table cells (users, suppliers)', await o.evaluate(() => [...document.querySelectorAll('main table:not(.rows) td')].every((td) => getComputedStyle(td).display === 'table-cell')));
+ok('table cells stay table cells (users, suppliers)', await o.evaluate(() => [...document.querySelectorAll('main table:not(.rows) td:not(.hide-sm)')].every((td) => getComputedStyle(td).display === 'table-cell')));
 // Wide screen: the two password boxes share a row and must line up even though one label is longer.
 await o.setViewportSize({ width: 1100, height: 900 });
 await o.waitForTimeout(200);

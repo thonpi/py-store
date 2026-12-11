@@ -24,6 +24,11 @@ management app and its backlog. It is separate from PY Digital (the rest of `P W
   call `replayLots(env, variantIds)`; never set those columns by hand.
 - **Money in USD and riel only** (no yuan). `៛` uses the `khr_rate` setting; every order stores the rate of its day
   (`orders.khr_rate`) and its documents use `khr(x, o.khr_rate)`.
+- **Stock is not an expense.** Profit counts cost of goods when sold. Cash out = supplier payments (`purchase_payments`,
+  by `paid_at`) + batch costs + shop expenses. A batch's owed = goods + costs − payments; a payment above owed is refused.
+- **Backups:** the nightly cron writes an SQL dump to R2 `_backups/` (30 kept) before the morning summary; owner downloads
+  them in Settings. `/photo/` never serves `_backups/`. Restore: download the file, then (after asking)
+  `npx wrangler d1 execute py-store --remote --file <file>` into an empty database.
 - **Never deploy, run remote D1 migrations, create Cloudflare resources or push** without asking the user first.
 - **Never commit.** The user commits. No personal names or phone numbers in code or commits.
 - **Never include Claude in a commit or PR:** no `Co-Authored-By: Claude`, no "Generated with Claude Code", no AI attribution of any kind.

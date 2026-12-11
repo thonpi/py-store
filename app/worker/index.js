@@ -639,6 +639,7 @@ route('PATCH', '/api/lots/:id', async ({ req, env, params }) => {
 }, 'owner');
 
 route('GET', '/photo/:key', async ({ env, params }) => {
+  if (decodeURIComponent(params.key).startsWith(BACKUP_PREFIX)) return new Response('Not found', { status: 404 }); // backups: owner route only
   const obj = await env.PHOTOS.get(decodeURIComponent(params.key));
   if (!obj) return new Response('Not found', { status: 404 });
   return new Response(obj.body, {
@@ -694,7 +695,7 @@ async function loadPurchase(env, id) {
   const p = await env.DB.prepare(`SELECT pu.*, s.name AS supplier_name, u.name AS created_by_name FROM purchases pu
     LEFT JOIN suppliers s ON s.id = pu.supplier_id LEFT JOIN users u ON u.id = pu.created_by WHERE pu.id = ?`).bind(id).first();
   if (!p) throw new HttpError(404, 'not_found');
-  const [{ results }, { results: costs }, { results: lots }] = await Promise.all([
+  const [{ results }, { results: costs }, { results: lots }, { results: payments }] = await Promise.all([
     env.DB.prepare(`SELECT pi.*, v.sku, v.option, v.retail_price, v.wholesale_price,
         p.id AS product_id, p.name_km, p.name_en, p.photo_key, p.category_id
       FROM purchase_items pi JOIN variants v ON v.id = pi.variant_id JOIN products p ON p.id = v.product_id
@@ -703,6 +704,8 @@ async function loadPurchase(env, id) {
       LEFT JOIN cost_types ct ON ct.id = pc.cost_type_id LEFT JOIN users u ON u.id = pc.user_id
       WHERE pc.purchase_id = ? ORDER BY pc.id`).bind(id).all(),
     env.DB.prepare('SELECT * FROM lots WHERE purchase_id = ? ORDER BY id').bind(id).all(),
+    env.DB.prepare(`SELECT pp.*, u.name AS user_name FROM purchase_payments pp LEFT JOIN users u ON u.id = pp.user_id
+      WHERE pp.purchase_id = ? ORDER BY pp.paid_at, pp.id`).bind(id).all(),
   ]);
   const costsTotal = r2(sum(costs.map((c) => c.amount)));
   const items = computeLanded(results.map((it) => lineTotals(it, p)), costsTotal)
@@ -714,7 +717,21 @@ async function loadPurchase(env, id) {
     costs_usd: costsTotal,
     total_usd: r2(sum(items.map((i) => i.line_usd))),
   };
-  return { ...p, items, costs, totals };
+  totals.paid_usd = r2(sum(payments.map((x) => x.amount)));
+  totals.owed_usd = p.status === 'cancelled' ? 0 : r2(Math.max(0, totals.goods_usd - totals.paid_usd));
+  return { ...p, items, costs, payments, totals, waiting: await waitingPreorders(env, items.map((i) => i.variant_id)) };
+}
+
+// Open orders taken as pre-orders that include these SKUs: who to call / pack when the batch arrives.
+async function waitingPreorders(env, variantIds) {
+  if (!variantIds.length) return [];
+  const { results } = await env.DB.prepare(`SELECT o.id, o.code, o.status, c.name AS customer_name, c.phone, SUM(oi.qty) AS qty,
+      GROUP_CONCAT(DISTINCT v.option) AS options
+    FROM orders o JOIN order_items oi ON oi.order_id = o.id JOIN variants v ON v.id = oi.variant_id LEFT JOIN customers c ON c.id = o.customer_id
+    WHERE o.status IN ('new', 'confirmed', 'packed') AND oi.variant_id IN (${variantIds.map(() => '?').join(',')})
+      AND EXISTS (SELECT 1 FROM order_events e WHERE e.order_id = o.id AND e.note = 'preorder')
+    GROUP BY o.id ORDER BY o.id`).bind(...variantIds).all();
+  return results;
 }
 
 route('GET', '/api/purchases', async ({ env }) => {
@@ -723,6 +740,7 @@ route('GET', '/api/purchases', async ({ env }) => {
       (SELECT COUNT(*) FROM purchase_items WHERE purchase_id = pu.id) AS lines,
       (SELECT ROUND(SUM(COALESCE(total_usd, qty * unit_cny / pu.cny_rate)), 2) FROM purchase_items WHERE purchase_id = pu.id) AS goods_usd,
       (SELECT ROUND(COALESCE(SUM(amount), 0), 2) FROM purchase_costs WHERE purchase_id = pu.id) AS costs_usd,
+      (SELECT ROUND(COALESCE(SUM(amount), 0), 2) FROM purchase_payments WHERE purchase_id = pu.id) AS paid_usd,
       (SELECT p.name_km FROM purchase_items pi JOIN variants v ON v.id = pi.variant_id JOIN products p ON p.id = v.product_id WHERE pi.purchase_id = pu.id LIMIT 1) AS product_name_km,
       (SELECT p.name_en FROM purchase_items pi JOIN variants v ON v.id = pi.variant_id JOIN products p ON p.id = v.product_id WHERE pi.purchase_id = pu.id LIMIT 1) AS product_name_en
     FROM purchases pu LEFT JOIN suppliers s ON s.id = pu.supplier_id
@@ -764,6 +782,8 @@ route('POST', '/api/purchases', async ({ req, env, user }) => {
       env.DB.prepare('UPDATE purchases SET code = ? WHERE id = ?').bind('PO-' + (100 + p.id), p.id),
       ...purchaseItemStmts(env, p.id, b.items),
       ...costs.map((c) => costStmt(env, p.id, c, user.id)),
+      ...(num(b.paid_now) > 0 ? [env.DB.prepare('INSERT INTO purchase_payments (purchase_id, amount, paid_at, method, note, user_id) VALUES (?, ?, ?, ?, ?, ?)')
+        .bind(p.id, r2(b.paid_now), ymd(b.ordered_at) || todayPP(), PAY_METHODS.includes(b.paid_method) ? b.paid_method : 'aba', str(b.paid_note), user.id)] : []),
     ]);
   } catch (e) {
     await env.DB.prepare('DELETE FROM purchases WHERE id = ?').bind(p.id).run();
@@ -826,9 +846,30 @@ route('DELETE', '/api/purchases/:id/costs/:cid', async ({ env, params }) => {
   return json(await recostPurchase(env, id));
 }, 'owner');
 
+// Payments to the store / agent for the goods: deposit, balance… Not more than what is still owed.
+const PAY_METHODS = ['aba', 'cash'];
+const ymd = (x) => (/^\d{4}-\d{2}-\d{2}$/.test(String(x || '')) ? x : null);
+route('POST', '/api/purchases/:id/payments', async ({ req, env, params, user }) => {
+  const id = int(params.id);
+  const b = await body(req);
+  const p = await loadPurchase(env, id);
+  if (p.status === 'cancelled') throw new HttpError(400, 'already_closed');
+  const amount = r2(b.amount);
+  if (!(amount > 0)) throw new HttpError(400, 'bad_amount');
+  if (amount > p.totals.owed_usd + 0.005) throw new HttpError(400, 'amount_more_than_owed', { owed: p.totals.owed_usd });
+  await env.DB.prepare('INSERT INTO purchase_payments (purchase_id, amount, paid_at, method, note, user_id) VALUES (?, ?, ?, ?, ?, ?)')
+    .bind(id, amount, ymd(b.paid_at) || todayPP(), PAY_METHODS.includes(b.method) ? b.method : 'aba', str(b.note), user.id).run();
+  return json(await loadPurchase(env, id));
+}, 'owner');
+route('DELETE', '/api/purchases/:id/payments/:pid', async ({ env, params }) => {
+  const id = int(params.id);
+  await env.DB.prepare('DELETE FROM purchase_payments WHERE id = ? AND purchase_id = ?').bind(int(params.pid), id).run();
+  return json(await loadPurchase(env, id));
+}, 'owner');
+
 // Receive a batch: counted and damaged units; good units go into stock as a new batch at their landed cost,
 // with selling prices suggested from that cost (or the prices sent). Costs can still be added afterwards.
-route('POST', '/api/purchases/:id/receive', async ({ req, env, params, user }) => {
+route('POST', '/api/purchases/:id/receive', async ({ req, env, params, user, ctx }) => {
   const id = int(params.id);
   const b = await body(req);
   const p = await loadPurchase(env, id);
@@ -862,7 +903,11 @@ route('POST', '/api/purchases/:id/receive', async ({ req, env, params, user }) =
   }
   await env.DB.prepare(`UPDATE purchases SET status = 'received', received_at = datetime('now') WHERE id = ?`).bind(id).run();
   await replayLots(env, landed.map((i) => i.variant_id));
-  return json(await loadPurchase(env, id));
+  const done = await loadPurchase(env, id);
+  if (done.waiting.length && env.TELEGRAM_BOT_TOKEN && ctx)
+    ctx.waitUntil(tgSend(env, [`📦 ${done.code} មកដល់ហើយ · ការកម្ម៉ង់ទុកមុន ${done.waiting.length} អាចវេចខ្ចប់បាន:`,
+      ...done.waiting.map((o) => `• ${o.code} · ${o.customer_name || ''} ${o.phone || ''} · ${o.qty} ដុំ`)].join('\n')).catch(() => {}));
+  return json(done);
 }, 'owner');
 
 // ----- cost types (owner): the list used on batch costs -----
@@ -1370,7 +1415,9 @@ route('GET', '/api/reports/pnl', async ({ env, url }) => {
   const since = months[months.length - 1];
   const pm = `substr(date(o.created_at, '+7 hours'), 1, 7)`;
   const live = `o.status NOT IN ('cancelled', 'returned')`;
-  const [sales, cogs, exp, cash, chSales, chCogs] = await Promise.all([
+  // Cash paid for stock (cash-flow view, not an expense): payments for goods on the day paid, batch costs on the day
+  // they were logged; cancelled batches are left out (money assumed returned). Profit counts stock only when sold (COGS).
+  const [sales, cogs, exp, cash, chSales, chCogs, stockOut, costsOut] = await Promise.all([
     env.DB.prepare(`SELECT ${pm} AS m, COUNT(*) AS orders, SUM(o.subtotal - o.discount) AS sales, SUM(o.delivery_fee) AS delivery_fees,
         SUM(o.delivery_cost) AS delivery_cost FROM orders o WHERE ${live} AND ${pm} >= ? GROUP BY m`).bind(since).all(),
     env.DB.prepare(`SELECT ${pm} AS m, SUM(oi.qty * oi.unit_cost) AS cogs FROM order_items oi JOIN orders o ON o.id = oi.order_id
@@ -1384,6 +1431,10 @@ route('GET', '/api/reports/pnl', async ({ env, url }) => {
         FROM orders o WHERE ${live} AND ${pm} = ? GROUP BY o.channel`).bind(month).all(),
     env.DB.prepare(`SELECT o.channel, SUM(oi.qty * oi.unit_cost) AS cogs FROM order_items oi JOIN orders o ON o.id = oi.order_id
         WHERE ${live} AND ${pm} = ? GROUP BY o.channel`).bind(month).all(),
+    env.DB.prepare(`SELECT COALESCE(SUM(pp.amount), 0) AS v FROM purchase_payments pp JOIN purchases pu ON pu.id = pp.purchase_id
+        WHERE pu.status != 'cancelled' AND substr(pp.paid_at, 1, 7) = ?`).bind(month).first(),
+    env.DB.prepare(`SELECT COALESCE(SUM(pc.amount), 0) AS v FROM purchase_costs pc JOIN purchases pu ON pu.id = pc.purchase_id
+        WHERE pu.status != 'cancelled' AND substr(date(pc.created_at, '+7 hours'), 1, 7) = ?`).bind(month).first(),
   ]);
   const at = (rows, m) => rows.results.find((r) => r.m === m) || {};
   const rows = months.map((m) => {
@@ -1404,7 +1455,10 @@ route('GET', '/api/reports/pnl', async ({ env, url }) => {
   // Ad spend on a channel with no sales this month still shows up as a loss.
   for (const [k, ch] of Object.entries(AD_CHANNEL))
     if (cur.expenses[k] && !channels.some((c) => c.channel === ch)) channels.push({ channel: ch, orders: 0, gross_profit: 0, ads: cur.expenses[k], after_ads: -cur.expenses[k] });
-  return json({ month, rows, channels, cash_in: Object.fromEntries(cash.results.filter((r) => r.amount).map((r) => [r.method, r2(r.amount)])) });
+  const cash_in = Object.fromEntries(cash.results.filter((r) => r.amount).map((r) => [r.method, r2(r.amount)]));
+  const cash_out = { stock: r2(stockOut.v), stock_costs: r2(costsOut.v), expenses: cur.expenses_total };
+  cash_out.total = r2(cash_out.stock + cash_out.stock_costs + cash_out.expenses);
+  return json({ month, rows, channels, cash_in, cash_out, cash_net: r2(sum(Object.values(cash_in)) - cash_out.total) });
 }, 'owner');
 
 // Dead stock and reorder suggestions per SKU.
@@ -1434,6 +1488,53 @@ route('GET', '/api/reports/stock', async ({ env }) => {
   })).filter((v) => v.suggest_qty > 0).sort((a, b) => a.days_left - b.days_left);
   const buckets = [30, 60, 90].map((d) => ({ days: d, skus: dead.filter((v) => v.bucket === d).length, value: r2(sum(dead.filter((v) => v.bucket === d).map((v) => v.value))) }));
   return json({ lead_time: lead, dead, buckets, reorder });
+}, 'owner');
+
+// ----- nightly backups (PYS-38) -----
+// Every night (with the 08:00 summary) the whole database is written as SQL to the photo bucket under _backups/,
+// keeping the last 30. Restore: download from Settings, then `npx wrangler d1 execute py-store --remote --file <file>`
+// (same migrations as the live database). Sessions and login attempts are left out.
+const BACKUP_PREFIX = '_backups/';
+const BACKUP_KEEP = 30;
+const BACKUP_SKIP = ['sessions', 'login_failures', 'd1_migrations'];
+export function sqlValue(v) {
+  if (v === null || v === undefined) return 'NULL';
+  if (typeof v === 'number') return Number.isFinite(v) ? String(v) : 'NULL';
+  return `'${String(v).replace(/'/g, "''")}'`;
+}
+async function backupToR2(env) {
+  const { results: tables } = await env.DB.prepare(`SELECT name FROM sqlite_master WHERE type = 'table'
+    AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%' ORDER BY name`).all();
+  const parts = [`-- PY Store backup ${new Date().toISOString()}`, 'PRAGMA defer_foreign_keys = ON;'];
+  let rows = 0;
+  for (const { name } of tables.filter((x) => !BACKUP_SKIP.includes(x.name))) {
+    const { results } = await env.DB.prepare(`SELECT * FROM "${name}"`).all();
+    parts.push(`DELETE FROM "${name}";`);
+    for (const r of results) {
+      const cols = Object.keys(r);
+      parts.push(`INSERT INTO "${name}" (${cols.map((c) => `"${c}"`).join(', ')}) VALUES (${cols.map((c) => sqlValue(r[c])).join(', ')});`);
+      rows++;
+    }
+  }
+  const key = `${BACKUP_PREFIX}py-store-${todayPP()}.sql`;
+  const body = parts.join('\n') + '\n';
+  await env.PHOTOS.put(key, body, { httpMetadata: { contentType: 'application/sql' } });
+  const { objects } = await env.PHOTOS.list({ prefix: BACKUP_PREFIX });
+  for (const k of objects.map((o) => o.key).sort().slice(0, -BACKUP_KEEP)) await env.PHOTOS.delete(k);
+  await env.DB.prepare(`INSERT INTO settings (key, value) VALUES ('last_backup_at', datetime('now'))
+    ON CONFLICT(key) DO UPDATE SET value = excluded.value`).run();
+  return { name: key.slice(BACKUP_PREFIX.length), bytes: body.length, rows };
+}
+route('GET', '/api/backups', async ({ env }) => {
+  const { objects } = await env.PHOTOS.list({ prefix: BACKUP_PREFIX });
+  return json(objects.map((o) => ({ name: o.key.slice(BACKUP_PREFIX.length), size: o.size, uploaded: o.uploaded })).sort((a, b) => (a.name < b.name ? 1 : -1)));
+}, 'owner');
+route('POST', '/api/backups', async ({ env }) => json(await backupToR2(env)), 'owner');
+route('GET', '/api/backups/:name', async ({ env, params }) => {
+  if (!/^py-store-\d{4}-\d{2}-\d{2}\.sql$/.test(params.name)) throw new HttpError(404, 'not_found');
+  const obj = await env.PHOTOS.get(BACKUP_PREFIX + params.name);
+  if (!obj) throw new HttpError(404, 'not_found');
+  return new Response(obj.body, { headers: { 'content-type': 'application/sql; charset=utf-8', 'content-disposition': `attachment; filename="${params.name}"`, 'cache-control': 'no-store' } });
 }, 'owner');
 
 // ----- Telegram alerts (PYS-24) -----
@@ -1594,6 +1695,14 @@ route('GET', '/api/dashboard', async ({ env, user }) => {
     refund_due: refundDue,
   };
   if (owner) out.stock_value = r2((await env.DB.prepare('SELECT COALESCE(SUM(remaining * unit_cost), 0) AS v FROM lots WHERE remaining > 0').first()).v);
+  if (owner) {
+    const { results: owe } = await env.DB.prepare(`SELECT pu.id,
+        (SELECT COALESCE(SUM(COALESCE(total_usd, qty * unit_cny / pu.cny_rate)), 0) FROM purchase_items WHERE purchase_id = pu.id)
+        - (SELECT COALESCE(SUM(amount), 0) FROM purchase_payments WHERE purchase_id = pu.id) AS owed
+      FROM purchases pu WHERE pu.status != 'cancelled'`).all();
+    const due = owe.filter((x) => x.owed > 0.005);
+    out.owed_suppliers = { amount: r2(sum(due.map((x) => x.owed))), batches: due.length };
+  }
   return json(out);
 });
 
@@ -1601,7 +1710,10 @@ route('GET', '/api/dashboard', async ({ env, user }) => {
 export default {
   // 01:00 UTC = 08:00 in Phnom Penh (wrangler.jsonc triggers.crons).
   async scheduled(event, env, ctx) {
-    ctx.waitUntil(dailyDigest(env).then((text) => tgSend(env, text)));
+    // Back up first; a failed backup is reported in the same Telegram chat.
+    ctx.waitUntil(backupToR2(env)
+      .catch((e) => (console.error('backup failed', e), tgSend(env, `⚠️ ការបម្រុងទុកទិន្នន័យប្រចាំយប់មិនបានសម្រេច · Nightly backup failed: ${e.message}`).catch(() => {})))
+      .then(() => dailyDigest(env)).then((text) => tgSend(env, text)));
   },
   async fetch(req, env, ctx) {
     const url = new URL(req.url);

@@ -265,3 +265,4 @@ table.rows tr.dirty { background: #FFF6E5; }
 .show-sm { display: none; }
 @media (max-width: 640px) { .show-sm { display: block; } }
 @media (max-width: 640px) { td .badge { white-space: normal; text-align: center; } }
+@media (max-width: 640px) { .fields.four > :last-child { grid-column: 1 / -1; } }

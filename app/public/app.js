@@ -352,6 +352,7 @@ async function viewDashboard(v) {
       ${stat(t('month_sales'), money(d.month.sales), `${d.month.orders} ${esc(t('orders_unit'))}${owner() ? ' · ' + esc(t('profit')) + ' ' + money(d.month.profit) : ''}`)}
       ${stat(t('unpaid_cod'), money(d.unpaid.amount), `${d.unpaid.n} ${esc(t('orders_unit'))}`)}
       ${owner() ? stat(t('stock_value'), money(d.stock_value), esc(t('at_cost'))) : ''}
+      ${owner() && d.owed_suppliers?.amount > 0 ? stat(t('owed_suppliers'), money(d.owed_suppliers.amount), `${d.owed_suppliers.batches} ${esc(t('batches_unit'))} · <a href="#/purchases?tab=all">${esc(t('nav_purchases'))}</a>`) : ''}
       ${stat(t('incoming_units'), `<span class="num">${d.incoming_units}</span>`, `<a href="#/purchases">${esc(t('see_pipeline'))}</a>`)}
     </div>
     ${d.refund_due?.length ? `<div class="card"><h2>${esc(t('refund_due_title'))}</h2><p class="hint">${esc(t('refund_due_help'))}</p>
@@ -1065,7 +1066,8 @@ async function viewPurchases(v) {
         <tr><th>${esc(t('purchase'))}</th><th>${esc(t('status'))}</th><th>${esc(t('eta'))}</th><th class="num">${esc(t('units'))}</th><th class="num">${esc(t('batch_total'))}</th></tr>
         ${shown.map((p) => `<tr class="link" data-href="#/purchases/${p.id}"><td><b class="num">${esc(p.code)}</b> ${esc(pname({ name_km: p.product_name_km, name_en: p.product_name_en }))}<div class="hint">${esc(p.supplier_name || '')} ${esc(p.forwarder || '')}</div></td>
           <td>${badge(p.status)}</td><td class="small">${p.status === 'received' ? esc(fmtDate(p.received_at, false)) : p.eta ? esc(etaText(p.eta)) : esc(t('no_eta'))}</td>
-          <td class="num">${p.units || 0}</td><td class="num">${money(n(p.goods_usd) + n(p.costs_usd))}</td></tr>`).join('')}
+          <td class="num">${p.units || 0}</td><td class="num">${money(n(p.goods_usd) + n(p.costs_usd))}${p.status !== 'cancelled' && n(p.goods_usd) - n(p.paid_usd) > 0.005
+            ? `<div class="hint bad">${esc(t('owed'))} ${moneyText(n(p.goods_usd) - n(p.paid_usd))}</div>` : ''}</td></tr>`).join('')}
       </table></div>` : `<p class="muted" style="padding:1rem">${esc(t('no_purchases'))}</p>`}
     </div>
     <div class="card"><h2>${esc(t('incoming_by_item'))}</h2>
@@ -1121,6 +1123,11 @@ async function viewPurchaseForm(v, id) {
         <p class="hint">${esc(t('batch_costs_help'))}</p>`
         : `<p class="small">${esc(t('costs_total'))}: <b>${money(savedCosts)}</b></p><p class="hint">${esc(t('costs_on_batch_page'))}</p>`}
       <div class="totals" id="tot" style="margin-top:.75rem"></div>
+      ${isNew ? `<div class="fields three" style="margin-top:1rem">
+        ${numField('paid_now', t('paid_now'), '', { attrs: 'data-auto="1"' })}
+        <div><label for="f-paid_method">${esc(t('paid_from'))}</label><select id="f-paid_method" name="paid_method">${opt('aba', t('pay_aba'))}${opt('cash', t('pay_cash'))}</select></div>
+        ${field('paid_note', t('note'))}</div>
+        <p class="hint">${esc(t('paid_now_help'))}</p>` : ''}
     </div>
     <div class="card"><h2>4. ${esc(t('batch_info'))}</h2>
       <div class="fields">
@@ -1135,6 +1142,7 @@ async function viewPurchaseForm(v, id) {
     <div class="row"><button class="btn primary" id="save">${esc(t('save'))}</button><a class="btn ghost" href="${isNew ? '#/purchases' : '#/purchases/' + id}">${esc(t('cancel'))}</a></div>
   </form>`;
   const f = $('#pf');
+  if (f.paid_now) f.paid_now.addEventListener('input', () => delete f.paid_now.dataset.auto);
 
   function drawProduct() {
     const pv = allVariants().find((x) => x.product.id == productId);
@@ -1208,6 +1216,8 @@ async function viewPurchaseForm(v, id) {
       <div><span>${esc(t('costs_total'))}</span>${money(extra)}</div>
       <div><span>${esc(t('weight_total'))}</span><span class="num">${kg.toFixed(2)} kg</span></div>
       <div class="big"><span>${esc(t('landed_total'))}</span>${money(goods + extra)}</div>`;
+    const paid = f.paid_now;
+    if (paid && paid.dataset.auto) paid.value = goods ? r2(goods) : '';
   }
 
   if (isNew) $('#addcost').onclick = () => { costs.push({ cost_type_id: (S.costTypes.find((c) => c.active) || {}).id || '', amount: '', note: '' }); drawCosts(); $$('#costs [data-k=amount]').pop().focus(); };
@@ -1223,6 +1233,7 @@ async function viewPurchaseForm(v, id) {
     const items = lines.filter((l) => n(l.qty) > 0);
     if (!items.length) return toast(t('err_no_items'), true);
     const body = { ...formData(f), items, costs: costs.filter((c) => n(c.amount) > 0) };
+    if (isNew && n(body.paid_now) > total(items.map((l) => n(l.total_usd))) + 0.005) return toast(t('err_amount_more_than_owed'), true);
     try {
       const r = isNew ? await api('/api/purchases', { method: 'POST', body }) : await api('/api/purchases/' + id, { method: 'PATCH', body });
       toast(t('saved'));
@@ -1286,6 +1297,28 @@ async function viewPurchase(v, id) {
         <div class="row" style="margin-top:.75rem"><button class="btn primary">${esc(t('receive_btn'))}</button><span class="grow"></span><button type="button" class="btn danger sm" id="cancelp">${esc(t('cancel_purchase'))}</button></div>` : ''}
       </form>
     </div>
+    ${p.waiting.length && p.status !== 'cancelled' ? `<div class="card" id="waiting"><h2>${esc(t(received ? 'preorders_ready' : 'preorders_waiting'))} <span class="badge warn">${p.waiting.length}</span></h2>
+      <p class="hint">${esc(t(received ? 'preorders_ready_help' : 'preorders_waiting_help'))}</p>
+      <div class="table-wrap"><table>${p.waiting.map((o) => `<tr class="link" data-href="#/orders/${o.id}"><td class="num"><b>${esc(o.code)}</b><div>${badge(o.status)}</div></td>
+        <td>${esc(o.customer_name || '')}<div class="hint"><a href="tel:${esc(o.phone)}" onclick="event.stopPropagation()">${esc(o.phone || '')}</a></div></td>
+        <td class="num">${o.qty} <span class="hint">${esc(o.options || '')}</span></td></tr>`).join('')}</table></div></div>` : ''}
+    ${p.status !== 'cancelled' ? `<div class="card" id="pays"><h2>${esc(t('supplier_payments'))}</h2>
+      ${p.payments.length ? `<div class="table-wrap"><table>${p.payments.map((x) => `<tr><td class="small">${esc(x.paid_at)}<div class="hint">${esc(t('pay_' + (x.method || 'aba')))}${x.note && x.note !== 'opening' ? ' · ' + esc(x.note) : ''}</div></td>
+        <td class="small muted">${esc(x.user_name || '')}</td><td class="num">${money(x.amount)}</td>
+        <td><button type="button" class="btn ghost sm" data-delpay="${x.id}" aria-label="${esc(t('delete'))}">✕</button></td></tr>`).join('')}</table></div>`
+        : `<p class="muted small">${esc(t('no_payments_yet'))}</p>`}
+      <div class="totals" style="margin-top:.5rem">
+        <div><span>${esc(t('goods_usd'))}</span>${money(p.totals.goods_usd)}</div>
+        <div><span>${esc(t('paid'))}</span>${money(p.totals.paid_usd)}</div>
+        <div class="big"><span>${esc(t('owed'))}</span><b style="color:${p.totals.owed_usd > 0 ? 'var(--bad)' : 'var(--ok)'}">${money(p.totals.owed_usd)}</b></div>
+      </div>
+      ${p.totals.owed_usd > 0 ? `<form id="payf" class="fields four" style="margin-top:.75rem">
+        ${numField('amount', t('amount_usd'), p.totals.owed_usd, { id: 'pay-amount', attrs: 'required' })}
+        ${field('paid_at', t('date'), todayYMD(), 'type="date"')}
+        <div><label for="pay-method">${esc(t('paid_from'))}</label><select id="pay-method" name="method">${opt('aba', t('pay_aba'))}${opt('cash', t('pay_cash'))}</select></div>
+        <div><label for="pay-note">${esc(t('note'))}</label><div class="row"><input id="pay-note" name="note" class="grow"><button class="btn dark">+ ${esc(t('add_payment'))}</button></div></div>
+      </form>` : ''}
+      <p class="hint">${esc(t('supplier_payments_help'))}</p></div>` : ''}
     ${p.status !== 'cancelled' ? `<div class="card"><h2>${esc(t('batch_costs'))}</h2>
       ${p.costs.length ? `<div class="table-wrap"><table>${p.costs.map((c) => `<tr><td>${esc(costTypeName(c))}<div class="hint">${esc(c.note || '')}</div></td>
         <td class="small muted">${esc(fmtDate(c.created_at, false))} · ${esc(c.user_name || '')}</td><td class="num">${money(c.amount)}</td>
@@ -1300,6 +1333,16 @@ async function viewPurchase(v, id) {
       <p class="hint">${esc(t(received ? 'recost_help' : 'batch_costs_help'))}</p></div>` : ''}
     ${p.forwarder || p.tracking || p.notes ? `<div class="card small">${p.forwarder ? `<p>${esc(t('forwarder'))}: ${esc(p.forwarder)}</p>` : ''}${p.tracking ? `<p>${esc(t('tracking'))}: ${esc(p.tracking)}</p>` : ''}${p.notes ? `<p>${esc(p.notes)}</p>` : ''}</div>` : ''}
   </div>`;
+  bindRowLinks($('#waiting') || document.createElement('div'));
+  const payf = $('#payf');
+  if (payf) payf.onsubmit = async (e) => {
+    e.preventDefault();
+    try { await api(`/api/purchases/${id}/payments`, { method: 'POST', body: formData(payf) }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
+  };
+  $$('[data-delpay]').forEach((b) => (b.onclick = async () => {
+    if (!confirm(t('confirm_delete'))) return;
+    try { await api(`/api/purchases/${id}/payments/${b.dataset.delpay}`, { method: 'DELETE' }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
+  }));
   const cf = $('#cf');
   if (cf) {
     cf.onsubmit = async (e) => {
@@ -1526,7 +1569,7 @@ async function viewSettings(v) {
     v.innerHTML = `<div class="stack"><h1>${esc(t('nav_settings'))}</h1>${pw}</div>`;
     return bindPw();
   }
-  const [users, tg, costTypes] = await Promise.all([api('/api/users'), api('/api/telegram/status'), api('/api/cost-types')]);
+  const [users, tg, costTypes, backups] = await Promise.all([api('/api/users'), api('/api/telegram/status'), api('/api/cost-types'), api('/api/backups')]);
   S.cats = await api('/api/categories');
   S.suppliers = await api('/api/suppliers');
   const s = S.settings;
@@ -1553,6 +1596,12 @@ async function viewSettings(v) {
     <div class="card"><div class="spread"><h2>${esc(t('categories'))}</h2><a class="btn sm dark" href="#/categories">${esc(t('manage'))}</a></div>
       <p class="hint">${esc(t('categories_help'))}</p>
       <p class="small">${catOrdered().filter((c) => !c.parent_id).map((c) => esc(catName(c))).join(' · ') || esc(t('categories_empty'))}</p></div>
+    <div class="card" id="bk"><div class="spread"><h2>${esc(t('backups'))}</h2><button type="button" class="btn sm dark" id="bknow">${esc(t('backup_now'))}</button></div>
+      <p class="hint">${esc(t('backups_help'))}</p>
+      ${backups.length ? `<div class="table-wrap"><table>${backups.slice(0, 7).map((b) => `<tr><td class="num">${esc(b.name)}</td><td class="num small muted hide-sm">${Math.max(1, Math.round(b.size / 1024))} KB</td>
+        <td><a class="btn sm" href="/api/backups/${encodeURIComponent(b.name)}" download>${esc(t('download'))}</a></td></tr>`).join('')}</table></div>
+        ${backups.length > 7 ? `<p class="hint">+${backups.length - 7} ${esc(t('older_backups'))}</p>` : ''}`
+        : `<p class="small warn">${esc(t('no_backups_yet'))}</p>`}</div>
     <div class="card"><div class="spread"><h2>${esc(t('cost_types'))}</h2><a class="btn sm dark" href="#/cost-types">${esc(t('manage'))}</a></div>
       <p class="hint">${esc(t('cost_types_help'))}</p>
       <p class="small">${costTypes.filter((c) => c.active).map((c) => esc(getLang() === 'en' && c.name_en ? c.name_en : c.name)).join(' · ')}</p></div>
@@ -1577,6 +1626,10 @@ async function viewSettings(v) {
     ${pw}
   </div>`;
   bindPw();
+  $('#bknow').onclick = async (e) => {
+    e.target.disabled = true;
+    try { await api('/api/backups', { method: 'POST' }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); e.target.disabled = false; }
+  };
   $('#sf').onsubmit = async (e) => {
     e.preventDefault();
     const d = formData(e.target);
@@ -1810,7 +1863,18 @@ async function moneyPnl(mv, q) {
       <div class="card stat"><div class="label">${esc(t('expenses_total'))}</div><div class="value">${money(r.rows[0].expenses_total)}</div></div>
       <div class="card stat"><div class="label">${esc(t('cash_in_month'))}</div><div class="value">${money(cashTotal)}</div>
         <div class="sub">${Object.entries(cash).map(([k, a]) => `${esc(t(k === 'cod_fees' ? 'courier_fees' : k === 'refunds' ? 'refunds' : 'pay_' + k))} ${money(a)}`).join(' · ')}</div></div>
+      <div class="card stat"><div class="label">${esc(t('cash_out_month'))}</div><div class="value">${money(r.cash_out.total)}</div>
+        <div class="sub">${esc(t('cash_out_stock'))} ${money(r.cash_out.stock + r.cash_out.stock_costs)} · ${esc(t('expenses_total'))} ${money(r.cash_out.expenses)}</div></div>
     </div>
+    <div class="card"><h2>${esc(t('cash_flow'))} · ${esc(month)}</h2>
+      <div class="totals" style="margin:0;max-width:none">
+        <div><span>${esc(t('cash_in_month'))}</span>${money(cashTotal)}</div>
+        <div><span>− ${esc(t('cash_out_stock'))}</span>${money(-r.cash_out.stock)}</div>
+        <div><span>− ${esc(t('batch_costs'))}</span>${money(-r.cash_out.stock_costs)}</div>
+        <div><span>− ${esc(t('expenses_total'))}</span>${money(-r.cash_out.expenses)}</div>
+        <div class="big"><span>${esc(t('cash_net'))}</span><b style="color:${r.cash_net < 0 ? 'var(--bad)' : 'inherit'}">${money(r.cash_net)}</b></div>
+      </div>
+      <p class="hint">${esc(t('cash_flow_help'))} <a href="#/purchases?tab=all">${esc(t('nav_purchases'))}</a></p></div>
     <div class="card" style="padding:0"><h2 style="padding:1rem 1rem 0">${esc(t('pnl_title'))}</h2><div class="table-wrap"><table>
       <tr><th></th>${r.rows.map((m) => `<th class="num">${esc(m.month)}</th>`).join('')}</tr>
       ${row(t('orders_unit'), (m) => m.orders, { raw: true })}
