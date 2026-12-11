@@ -998,6 +998,10 @@
     {
       "date": "2026-12-11",
       "text": "PYS-38 built and tested (8 unit / 206 API / 112 screen). Migration 0008_supplier_payments.sql (tested on seeded old data) must be applied live. Also: cash flow on P&L."
+    },
+    {
+      "date": "2026-12-11",
+      "text": "Deployed d899a0ec (commit 05fb467): migration 0008 applied after backup; existing batch got $35 opening payment."
     }
   ]
 }

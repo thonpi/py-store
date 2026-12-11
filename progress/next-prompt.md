@@ -3,9 +3,9 @@ Resume PY Store (folder: P Work/PY-Store).
 **Read first:** `PY-Store/CLAUDE.md` (now has UI rules from the owner), then `node backlog/board.mjs`.
 
 ## Where things stand
-- **Live:** https://store.pydigital.dev, last deployed 2026-12-11 (version a5122557).
+- **Live:** https://store.pydigital.dev, last deployed 2026-12-11 (version d899a0ec).
   - D1 `py-store` and R2 `py-store-photos`, both APAC
-  - migrations 0001–0007 applied (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
+  - migrations 0001–0008 applied (0008 after backup `app/backups/py-store-2026-12-11-pre0008.sql`) (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
   - owner account created
   - Telegram bot secret set and chat connected; 08:00 summary cron active
   - first live backup: `app/backups/py-store-2026-12-10.sql` (kept out of git)
@@ -38,12 +38,12 @@ Resume PY Store (folder: P Work/PY-Store).
   - **Migration `0007_batches_usd.sql`:**
     - tested against seeded old-style data (old yuan purchase plus a stock-out): converts it to USD lines, cost lines and batches
     - the Worker builds batch balances on the first request
-- **Built 2026-12-11, NOT yet committed/deployed (PYS-38, In Review) + cash flow:**
+- **Deployed 2026-12-11 (commit 05fb467, PYS-38 In Review) + cash flow:**
   - P&L shows cash out (supplier payments by payment date + batch costs + expenses) and net cash; stock is never an expense
   - supplier payments per batch (deposit/balance, ABA/cash), owed on the dashboard; new batches can record "paid now"
   - pre-orders waiting on a batch are listed on it; Telegram message when a batch with waiting pre-orders is received
   - nightly backup to R2 `_backups/` (30 kept), list + download + "back up now" in Settings
-  - **Migration `0008_supplier_payments.sql` must be applied live** (it records each existing batch as fully paid on its order date)
+  - migration 0008 applied live: the one existing batch got a $35 opening payment
   - **Tests, all passing:** `npm test` (8 checks); `npm run test:acceptance` (206 API + 112 screen checks), including a final pre-production audit round (edge-case scenarios + phone screen sweep, owner and staff).
 - **Local dev data** in `app/.wrangler/` is test data (login owner / secret123). The live site has its own data.
 
@@ -64,4 +64,4 @@ Resume PY Store (folder: P Work/PY-Store).
 ## Start with
 `/tracker`, then `/run`. Open Claude Code in the PY-Store folder so the project commands load.
 
-Stopped: 2026-12-11 (+07), after building PYS-38 + cash flow (waiting for commit, then backup → migration 0008 → deploy).
+Stopped: 2026-12-11 (+07), after building PYS-38 + cash flow and deploying it.
