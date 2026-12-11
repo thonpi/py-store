@@ -19,7 +19,11 @@ management app and its backlog. It is separate from PY Digital (the rest of `P W
   Other staff abilities are per-person permissions (`PERMS` in `worker/index.js`, ticked in Settings → Users); a new one
   goes in `PERMS`, the `PERMS` list in `app.js` (the test checks they match) and both languages, and is checked in the Worker.
 - **Stock is never stored**, only summed from `stock_movements`. Every stock change is a movement with a type and a user.
-- **Money in USD** with `៛` shown from the `khr_rate` setting; China prices stay in CNY with the rate used.
+  Batches (`lots`) hold each stock-in's cost and selling price; `lots.remaining`, `order_items.unit_cost` and
+  `variants.cost` are caches rebuilt by `replayLots()` from the ledger (oldest batch sells first). After any stock write,
+  call `replayLots(env, variantIds)`; never set those columns by hand.
+- **Money in USD and riel only** (no yuan). `៛` uses the `khr_rate` setting; every order stores the rate of its day
+  (`orders.khr_rate`) and its documents use `khr(x, o.khr_rate)`.
 - **Never deploy, run remote D1 migrations, create Cloudflare resources or push** without asking the user first.
 - **Never commit.** The user commits. No personal names or phone numbers in code or commits.
 - **Never include Claude in a commit or PR:** no `Co-Authored-By: Claude`, no "Generated with Claude Code", no AI attribution of any kind.
@@ -27,13 +31,25 @@ management app and its backlog. It is separate from PY Digital (the rest of `P W
 - The shop's name, header, titles and hashtag come from the `shop_name` setting; don't hard-code a brand.
 - Schema changes go in a **new** numbered migration (`0002_….sql`); never edit an applied one.
 
+## UI rules (design notes from the owner)
+- **Shared components first.** Build forms and figures from `app/public/ui.js` (`field`, `numField`, `opt`, `kv`, `money`…);
+  every `<select>` gets the app's own picker (`picker.js`) automatically. Don't hand-write a one-off box that a shared piece covers.
+- **Boxes in one row line up.** Use `.fields` grids (label / box / hint rows are shared via subgrid); a hint under a box
+  makes its row taller, never pushes that box out of line. In tables with inputs, cells align to the top.
+- **A table cell is never a flex row**: put `<div class="row">` inside the `<td>`, not `class="row"` on it.
+- **Lists of editable rows** (suppliers, cost types…) use `editableRows()`: each row saves in place, other rows keep
+  what was typed, unsaved rows are marked, "Save all" saves them.
+- **No full reloads.** `render()` keeps the header and menu, swaps only the page area, keeps scroll and the focused
+  search box on filter changes; filters (`form#qf`) apply as you choose or type. A loading bar shows real request
+  progress and the page area blurs while the next screen loads. The page doesn't bounce past its top.
+
 ## Develop
 Live: **https://store.pydigital.dev** (D1 `py-store` and R2 `py-store-photos`, both APAC). After asking the user:
 `npm run db:migrate` (only when there is a new migration), then `npm run deploy`, then `npm run backup`.
 
 ```
 cd app && npm install && npm run dev      # http://localhost:8787 (local D1 + R2, data kept in .wrangler/)
-npm test                                   # landed cost, phone numbers, translation parity
+npm test                                   # landed cost, batch replay (FIFO), phone numbers, translation parity
 npm run test:acceptance                    # whole shop day on a fresh DB + every screen (port 8790, fake Telegram); run before each deploy
 npm run backup -- --local                  # export the database to backups/ (without --local: the live one)
 ```

@@ -794,6 +794,90 @@
         }
       ],
       "created": "2026-12-10"
+    },
+    {
+      "key": "PYS-31",
+      "epic": "P1",
+      "type": "Story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Own option picker instead of the phone's default dropdown",
+      "description": "User request 2026-12-11: dropdowns need space after the arrow, and choosing opens our own styled picker (bottom sheet on phone, search when the list is long), not the browser default.",
+      "subtasks": [],
+      "created": "2026-12-11"
+    },
+    {
+      "key": "PYS-32",
+      "epic": "P1",
+      "type": "Story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Money in USD and riel only; riel rate kept per order",
+      "description": "User request 2026-12-11: no yuan rate anywhere. One riel rate in Settings; each order keeps the rate of the day it was made, so old invoices and reports don't change.",
+      "subtasks": [],
+      "created": "2026-12-11"
+    },
+    {
+      "key": "PYS-33",
+      "epic": "P1",
+      "type": "Story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Purchase batch in USD: total grams, total $ and items per line → per-item weight and cost; batch costs with own cost types",
+      "description": "User request 2026-12-11: one product per batch, one line per variant. Log extra costs on a batch any time (type + amount + note); cost types are owner-defined like categories. Costs shared by weight across the batch's lines.",
+      "subtasks": [],
+      "created": "2026-12-11"
+    },
+    {
+      "key": "PYS-34",
+      "epic": "P1",
+      "type": "Story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Batch costing: oldest batch sells first, each batch has its own cost and selling price",
+      "description": "User decision 2026-12-11: FIFO lots. Profit uses the real batch cost; the selling price switches to the next batch's price when the older one sells out. Adding a cost to a batch re-costs only that batch and the sales taken from it.",
+      "subtasks": [],
+      "created": "2026-12-11"
+    },
+    {
+      "key": "PYS-35",
+      "epic": "P1",
+      "type": "Story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Smooth navigation: filters update in place, no full-page reload",
+      "description": "User report 2026-12-11: changing a filter on any page reloads the whole site. Keep the header/menu, keep scroll on filter changes, reuse data already loaded, swap content without a loading flash.",
+      "subtasks": [],
+      "created": "2026-12-11"
+    },
+    {
+      "key": "PYS-36",
+      "epic": "P1",
+      "type": "Story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "UI/UX review round: clear and easy to use",
+      "description": "User request 2026-12-11: one audit pass over every screen (phone first, Khmer + English): wording, hierarchy, tap targets, empty states, errors, consistency. Fix what's found.",
+      "subtasks": [],
+      "created": "2026-12-11"
+    },
+    {
+      "key": "PYS-37",
+      "epic": "P1",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Design follow-ups from review (2026-12-11): aligned form rows, no overscroll gap, loading bar + blur, row saves keep other rows, table cells never flex, shared UI components (ui.js)",
+      "description": "",
+      "subtasks": [],
+      "created": "2026-12-11"
     }
   ],
   "questions": [
@@ -882,6 +966,18 @@
     {
       "date": "2026-12-10",
       "text": "Deployed PYS-27..30 to store.pydigital.dev (version f6119b37): migration 0006 applied live, backup taken before (backups/py-store-2026-12-10-predeploy.sql). Acceptance 125 + 92 checks passed before deploy."
+    },
+    {
+      "date": "2026-12-10",
+      "text": "Clean stop: user request after deploying refunds, categories and acceptance tests."
+    },
+    {
+      "date": "2026-12-11",
+      "text": "PYS-31..36 built and tested locally (8 unit, 149 API, 112 screen checks). Migration 0007 not yet applied live; deploy pending user approval."
+    },
+    {
+      "date": "2026-12-11",
+      "text": "Final pre-production audit 2026-12-11: fixed stuck blur after fast navigation, hidden buttons showing (Save all), phone layouts (order lines, product tables, reorder, dashboard, supplier/cost-type rows), search keystrokes lost while loading, cost box overwritten once batches exist, dead-stock value per batch; receipt photo button in Khmer. Added 34 edge-case API checks. 8 unit / 183 API / 112 screen checks pass."
     }
   ]
 }

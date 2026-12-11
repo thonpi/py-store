@@ -113,7 +113,9 @@ const VARIANT_STATS_SQL = `
   SELECT v.*, p.name_km, p.name_en, p.photo_key, p.category_id, p.active AS product_active,
     COALESCE(s.stock, 0) AS stock, COALESCE(i.incoming, 0) AS incoming, i.next_eta,
     COALESCE(d.sold_30, 0) AS sold_30,
-    (SELECT unit_cny FROM purchase_items WHERE variant_id = v.id ORDER BY id DESC LIMIT 1) AS last_cny
+    (SELECT ROUND(COALESCE(total_usd, 0) / qty, 4) FROM purchase_items WHERE variant_id = v.id AND qty > 0 ORDER BY id DESC LIMIT 1) AS last_unit_usd,
+    (SELECT l.retail_price FROM lots l WHERE l.variant_id = v.id AND l.remaining > 0 ORDER BY l.id LIMIT 1) AS lot_retail,
+    (SELECT l.wholesale_price FROM lots l WHERE l.variant_id = v.id AND l.remaining > 0 ORDER BY l.id LIMIT 1) AS lot_wholesale
   FROM variants v JOIN products p ON p.id = v.product_id
   LEFT JOIN (SELECT variant_id, SUM(qty) AS stock FROM stock_movements GROUP BY variant_id) s ON s.variant_id = v.id
   LEFT JOIN (SELECT pi.variant_id, SUM(pi.qty) AS incoming, MIN(pu.eta) AS next_eta
@@ -129,6 +131,12 @@ const addDays = (ymd, n) => new Date(Date.parse(ymd + 'T00:00:00Z') + n * 86400e
 // Adds forecast fields: forecast = stock + incoming; days_left at the last-30-day sales speed;
 // runs_out_before_eta when stock is expected to hit zero before the next shipment lands.
 function withForecast(v, settings) {
+  // The price on sale is the oldest batch still in stock (its own price), else the product's default price.
+  if ('lot_retail' in v) {
+    v = { ...v, base_retail_price: v.retail_price, base_wholesale_price: v.wholesale_price,
+      retail_price: v.lot_retail > 0 ? v.lot_retail : v.retail_price, wholesale_price: v.lot_wholesale > 0 ? v.lot_wholesale : v.wholesale_price };
+    delete v.lot_retail, delete v.lot_wholesale;
+  }
   const daily = v.sold_30 / 30;
   const low = v.low_stock ?? settings.low_stock;
   const out = { ...v, forecast: v.stock + v.incoming, daily: r2(daily), low_level: low, is_low: v.stock <= low };
@@ -143,8 +151,121 @@ function withForecast(v, settings) {
 }
 
 function hideCost(v) {
-  const { cost, last_cny, ...rest } = v;
+  const { cost, last_unit_usd, ...rest } = v;
   return rest;
+}
+
+// ---------- batches (lots): oldest batch sells first ----------
+// Rebuilds, for these SKUs, how much is left in each batch and what every sale really cost, by replaying the
+// stock ledger oldest first. Sales take from the oldest batch with stock; a sale with no stock waits (pre-order)
+// and is filled by the next batch that arrives; cancels and returns go back to the batches the order took from.
+// lots.remaining and order_items.unit_cost are caches of this replay, never edited by hand.
+export function replay(moves, lots, fallbackCost = 0) {
+  const lotById = Object.fromEntries(lots.map((l) => [l.id, { ...l, bal: 0 }]));
+  const seq = [];                 // batches in arrival order
+  const backlog = [];             // units sold before any batch had them: { key, qty }
+  const used = {};                // order key -> [{ lot, qty, bl }]
+  const loose = { id: null, unit_cost: fallbackCost, bal: 0 }; // stock with no batch (e.g. a recount up before any batch)
+  const push = (key, e) => { if (key) (used[key] ||= []).push(e); };
+  const take = (qty, key) => {
+    let left = qty;
+    for (const l of [loose, ...seq]) {
+      if (left <= 0) break;
+      if (l.bal <= 0) continue;
+      const k = Math.min(l.bal, left);
+      l.bal -= k; left -= k;
+      push(key, { lot: l, qty: k });
+    }
+    if (left > 0) { const b = { key, qty: left }; backlog.push(b); push(key, { lot: null, qty: left, bl: b }); }
+  };
+  const fill = (l) => {
+    for (const b of backlog) {
+      if (l.bal <= 0) break;
+      if (b.qty <= 0) continue;
+      const k = Math.min(b.qty, l.bal);
+      b.qty -= k; l.bal -= k;
+      if (b.key) { const e = used[b.key].find((x) => x.bl === b); if (e) e.qty -= k; used[b.key].push({ lot: l, qty: k }); }
+    }
+  };
+  const giveBack = (qty, key) => {
+    let left = qty;
+    const u = key && used[key];
+    if (u) for (let i = u.length - 1; i >= 0 && left > 0; i--) {
+      const e = u[i];
+      if (e.qty <= 0) continue;
+      const k = Math.min(e.qty, left);
+      e.qty -= k; left -= k;
+      if (e.lot) e.lot.bal += k; else e.bl.qty -= k;
+    }
+    if (left <= 0) return;
+    for (const b of backlog) { if (left <= 0) break; const k = Math.min(b.qty, left); b.qty -= k; left -= k; }
+    if (left > 0) (seq.find((l) => l.bal > 0) || seq[seq.length - 1] || loose).bal += left;
+  };
+  for (const m of moves) {
+    const key = m.ref_type === 'order' ? 'o' + m.ref_id : null;
+    if (m.qty > 0 && m.lot_id && lotById[m.lot_id]) {
+      const l = lotById[m.lot_id];
+      if (!seq.includes(l)) seq.push(l);
+      l.bal += m.qty;
+      fill(l);
+    } else if (m.qty > 0) giveBack(m.qty, key);
+    else if (m.qty < 0) take(-m.qty, key);
+  }
+  const estimate = (seq.find((l) => l.bal > 0) || seq[seq.length - 1] || loose).unit_cost;
+  const orderCost = {};
+  for (const [key, es] of Object.entries(used)) {
+    const q = sum(es.map((e) => Math.max(0, e.qty)));
+    if (q > 0) orderCost[key.slice(1)] = r4(sum(es.map((e) => Math.max(0, e.qty) * (e.lot ? e.lot.unit_cost : estimate))) / q);
+  }
+  return { remaining: Object.fromEntries(Object.values(lotById).map((l) => [l.id, l.bal])), orderCost, current_cost: estimate };
+}
+
+async function replayLots(env, variantIds) {
+  const ids = [...new Set(variantIds.map(Number))].filter(Boolean);
+  if (!ids.length) return;
+  const ph = ids.map(() => '?').join(',');
+  const [{ results: moves }, { results: lots }, { results: vars }] = await Promise.all([
+    env.DB.prepare(`SELECT id, variant_id, qty, ref_type, ref_id, lot_id FROM stock_movements WHERE variant_id IN (${ph}) ORDER BY id`).bind(...ids).all(),
+    env.DB.prepare(`SELECT id, variant_id, unit_cost, remaining FROM lots WHERE variant_id IN (${ph}) ORDER BY id`).bind(...ids).all(),
+    env.DB.prepare(`SELECT id, cost FROM variants WHERE id IN (${ph})`).bind(...ids).all(),
+  ]);
+  const stmts = [];
+  for (const v of vars) {
+    const vl = lots.filter((l) => l.variant_id === v.id);
+    const r = replay(moves.filter((m) => m.variant_id === v.id), vl, v.cost || 0);
+    for (const l of vl) if (r.remaining[l.id] !== l.remaining) stmts.push(env.DB.prepare('UPDATE lots SET remaining = ? WHERE id = ?').bind(r.remaining[l.id], l.id));
+    for (const [oid, cost] of Object.entries(r.orderCost))
+      stmts.push(env.DB.prepare('UPDATE order_items SET unit_cost = ? WHERE order_id = ? AND variant_id = ? AND ABS(COALESCE(unit_cost, -1) - ?) > 0.00005')
+        .bind(cost, int(oid), v.id, cost));
+    if (vl.length && Math.abs((v.cost || 0) - r.current_cost) > 0.00005) stmts.push(env.DB.prepare('UPDATE variants SET cost = ? WHERE id = ?').bind(r.current_cost, v.id));
+  }
+  for (let i = 0; i < stmts.length; i += 50) await env.DB.batch(stmts.slice(i, i + 50));
+}
+
+// Once after migration 0007: build batch balances and sale costs for every SKU.
+let lotsReady = false;
+async function ensureLots(env) {
+  if (lotsReady) return;
+  const f = await env.DB.prepare(`SELECT value FROM settings WHERE key = 'lots_built'`).first();
+  if (f && f.value !== '1') {
+    const { results } = await env.DB.prepare('SELECT id FROM variants').all();
+    await replayLots(env, results.map((r) => r.id));
+    await env.DB.prepare(`UPDATE settings SET value = '1' WHERE key = 'lots_built'`).run();
+  }
+  lotsReady = true;
+}
+
+// Suggested selling prices from a unit cost: margin and wholesale markup of the category (or its parent, or the shop).
+async function suggestPrices(env, cost, categoryId, settings) {
+  let c = categoryId ? await env.DB.prepare('SELECT retail_margin_pct, wholesale_markup, parent_id FROM categories WHERE id = ?').bind(categoryId).first() : null;
+  const pc = c?.parent_id ? await env.DB.prepare('SELECT retail_margin_pct, wholesale_markup FROM categories WHERE id = ?').bind(c.parent_id).first() : null;
+  c = c || {};
+  const m = Math.min(95, c.retail_margin_pct ?? pc?.retail_margin_pct ?? settings.retail_margin_pct);
+  const mk = c.wholesale_markup ?? pc?.wholesale_markup ?? settings.wholesale_markup;
+  return {
+    retail: cost > 0 ? Math.max(0.5, Math.round((cost / (1 - m / 100)) * 2) / 2) : 0,
+    wholesale: cost > 0 ? Math.round(cost * mk * 10) / 10 : 0,
+  };
 }
 
 async function stockOf(env, variantIds) {
@@ -155,34 +276,20 @@ async function stockOf(env, variantIds) {
   return Object.fromEntries(results.map((r) => [r.id, r]));
 }
 
-// Weighted-average cost after receiving qty units at unitCost.
-function averageCost(onHand, oldCost, qty, unitCost) {
-  const on = Math.max(0, onHand);
-  if (!oldCost || on === 0) return unitCost;
-  return (on * oldCost + qty * unitCost) / (on + qty);
-}
-
-// Landed cost of each purchase line, in USD.
-// China side: (goods + share of China domestic shipping) x (1 + agent fee) / CNY rate.
-// Then the shipment's freight + other fees are shared by weight (or by goods value).
-// Per unit = line total / good units (received minus damaged, or ordered qty before receiving).
-export function computeLanded(p, items) {
-  const goods = items.map((i) => i.qty * i.unit_cny);
-  const goodsTotal = sum(goods);
-  const weights = items.map((i) => i.qty * (i.weight_g || 0));
-  const wTotal = sum(weights);
-  const feeFactor = 1 + (p.agent_fee_pct || 0) / 100;
-  const shared = (p.freight_usd || 0) + (p.other_fees_usd || 0);
-  const byWeight = p.alloc === 'weight' && wTotal > 0;
+// Landed cost of each batch line, in USD. A line is entered as totals: items, total grams, total USD.
+// The batch's extra costs (shipping, customs, ...) are shared between its lines by weight
+// (by price when no weights, by item count when neither). Per item = line total / good items.
+export function computeLanded(items, costsTotal = 0) {
+  const w = items.map((i) => Number(i.total_g) || 0), wT = sum(w);
+  const v = items.map((i) => Number(i.total_usd) || 0), vT = sum(v);
+  const q = items.map((i) => Number(i.qty) || 0), qT = sum(q);
   return items.map((it, k) => {
-    const domestic = goodsTotal > 0 ? (p.domestic_ship_cny || 0) * goods[k] / goodsTotal : 0;
-    const chinaUsd = ((goods[k] + domestic) * feeFactor) / p.cny_rate;
-    const share = byWeight ? weights[k] / wTotal : goodsTotal > 0 ? goods[k] / goodsTotal : 1 / items.length;
-    const freight = shared * share;
-    const total = chinaUsd + freight;
-    const goodQty = it.received_qty != null ? it.received_qty - (it.damaged_qty || 0) : it.qty;
-    return { ...it, china_usd: r2(chinaUsd), freight_usd: r2(freight), line_usd: r2(total), good_qty: goodQty,
-      landed_unit: goodQty > 0 ? r4(total / goodQty) : null };
+    const share = wT > 0 ? w[k] / wT : vT > 0 ? v[k] / vT : qT > 0 ? q[k] / qT : 0;
+    const extra = costsTotal * share;
+    const total = v[k] + extra;
+    const good = it.received_qty != null ? it.received_qty - (it.damaged_qty || 0) : q[k];
+    return { ...it, unit_usd: q[k] > 0 ? r4(v[k] / q[k]) : null, unit_g: q[k] > 0 ? r2(w[k] / q[k]) : null,
+      extra_usd: r2(extra), line_usd: r2(total), good_qty: good, landed_unit: good > 0 ? r4(total / good) : null };
   });
 }
 
@@ -434,9 +541,12 @@ route('GET', '/api/products/:id', async ({ env, user, params }) => {
   const { results: moves } = await env.DB.prepare(`SELECT m.*, u.name AS user_name, v.sku FROM stock_movements m
     JOIN variants v ON v.id = m.variant_id LEFT JOIN users u ON u.id = m.user_id
     WHERE v.product_id = ? ORDER BY m.id DESC LIMIT 100`).bind(id).all();
-  const out = { ...p, variants: variants.map((v) => withForecast(v, settings)), incoming, moves };
+  const { results: lots } = await env.DB.prepare(`SELECT l.*, pu.code AS purchase_code FROM lots l LEFT JOIN purchases pu ON pu.id = l.purchase_id
+    WHERE l.variant_id IN (SELECT id FROM variants WHERE product_id = ?) ORDER BY l.remaining = 0, l.id DESC LIMIT 60`).bind(id).all();
+  const out = { ...p, variants: variants.map((v) => withForecast(v, settings)), incoming, moves, lots };
   if (!owner) {
     out.variants = out.variants.map(hideCost);
+    out.lots = lots.map(({ unit_cost, ...l }) => l);
     out.moves = moves.map(({ unit_cost, ...m }) => m);
     delete out.source_url, delete out.supplier_id, delete out.supplier_name;
   }
@@ -459,7 +569,7 @@ async function saveVariants(env, productId, variants) {
       if (v.wholesale_price !== undefined) f('wholesale_price', r2(v.wholesale_price));
       if (v.low_stock !== undefined) f('low_stock', lowVal(v.low_stock));
       if (v.active !== undefined) f('active', v.active === false || v.active === 0 ? 0 : 1);
-      if (v.cost !== undefined && v.cost !== '') f('cost', r4(v.cost));
+      if (v.cost !== undefined && v.cost !== '' && !(await env.DB.prepare('SELECT 1 FROM lots WHERE variant_id = ? LIMIT 1').bind(int(v.id)).first())) f('cost', r4(v.cost));
       if (sets.length) stmts.push(env.DB.prepare(`UPDATE variants SET ${sets.join(', ')} WHERE id = ? AND product_id = ?`).bind(...vals, int(v.id), productId));
     } else {
       n += 1;
@@ -521,6 +631,13 @@ route('PUT', '/api/products/:id/photo', async ({ req, env, params }) => {
   return json({ photo_key: key });
 }, 'owner');
 
+route('PATCH', '/api/lots/:id', async ({ req, env, params }) => {
+  const b = await body(req);
+  await env.DB.prepare('UPDATE lots SET retail_price = ?, wholesale_price = ? WHERE id = ?')
+    .bind(Math.max(0, r2(b.retail_price)), Math.max(0, r2(b.wholesale_price)), int(params.id)).run();
+  return json({ ok: true });
+}, 'owner');
+
 route('GET', '/photo/:key', async ({ env, params }) => {
   const obj = await env.PHOTOS.get(decodeURIComponent(params.key));
   if (!obj) return new Response('Not found', { status: 404 });
@@ -541,15 +658,20 @@ route('POST', '/api/stock/adjust', async ({ req, env, user }) => {
   if (!qty) throw new HttpError(400, 'bad_qty');
   if (type === 'damage' || type === 'sample') qty = -Math.abs(qty);
   if (type === 'receive' || type === 'return') qty = Math.abs(qty);
-  const stmts = [];
-  if (type === 'receive' && num(b.unit_cost) > 0) {
-    const cur = (await stockOf(env, [vid]))[vid];
-    if (!cur) throw new HttpError(404, 'not_found');
-    stmts.push(env.DB.prepare('UPDATE variants SET cost = ? WHERE id = ?').bind(r4(averageCost(cur.stock, cur.cost, qty, num(b.unit_cost))), vid));
+  const v = await env.DB.prepare('SELECT * FROM variants WHERE id = ?').bind(vid).first();
+  if (!v) throw new HttpError(404, 'not_found');
+  if (type === 'receive') {
+    // A stock-in (opening stock, local buy) is its own batch at its own cost and today's prices.
+    const cost = num(b.unit_cost) > 0 ? r4(num(b.unit_cost)) : v.cost || 0;
+    const lot = await env.DB.prepare(`INSERT INTO lots (variant_id, source, unit_cost, retail_price, wholesale_price) VALUES (?, 'manual', ?, ?, ?) RETURNING id`)
+      .bind(vid, cost, v.retail_price, v.wholesale_price).first();
+    const mv = await env.DB.prepare(`INSERT INTO stock_movements (variant_id, qty, type, unit_cost, note, user_id, lot_id) VALUES (?, ?, 'receive', ?, ?, ?, ?) RETURNING id`)
+      .bind(vid, qty, cost, str(b.note), user.id, lot.id).first();
+    await env.DB.prepare('UPDATE lots SET movement_id = ? WHERE id = ?').bind(mv.id, lot.id).run();
+  } else {
+    await env.DB.prepare('INSERT INTO stock_movements (variant_id, qty, type, note, user_id) VALUES (?, ?, ?, ?, ?)').bind(vid, qty, type, str(b.note), user.id).run();
   }
-  stmts.push(env.DB.prepare('INSERT INTO stock_movements (variant_id, qty, type, unit_cost, note, user_id) VALUES (?, ?, ?, ?, ?, ?)')
-    .bind(vid, qty, type, type === 'receive' ? num(b.unit_cost) || null : null, str(b.note), user.id));
-  await env.DB.batch(stmts);
+  await replayLots(env, [vid]);
   return json({ ok: true });
 }, 'perm:stock_adjust');
 
@@ -563,30 +685,46 @@ route('GET', '/api/incoming', async ({ env }) => {
   return json(results);
 });
 
-// ----- purchases (owner) -----
+// ----- purchases (owner): one product per batch, one line per variant, all in USD -----
+// Older purchases (before 0007) had yuan prices; their totals were converted by the migration.
+const lineTotals = (it, p) => ({ ...it,
+  total_usd: it.total_usd ?? r2(it.qty * it.unit_cny / (p.cny_rate || 1)), total_g: it.total_g ?? it.qty * (it.weight_g || 0) });
+
 async function loadPurchase(env, id) {
   const p = await env.DB.prepare(`SELECT pu.*, s.name AS supplier_name, u.name AS created_by_name FROM purchases pu
     LEFT JOIN suppliers s ON s.id = pu.supplier_id LEFT JOIN users u ON u.id = pu.created_by WHERE pu.id = ?`).bind(id).first();
   if (!p) throw new HttpError(404, 'not_found');
-  const { results } = await env.DB.prepare(`SELECT pi.*, v.sku, v.option, v.cost AS current_cost, v.retail_price, v.wholesale_price,
-      p.id AS product_id, p.name_km, p.name_en, p.photo_key, p.category_id
-    FROM purchase_items pi JOIN variants v ON v.id = pi.variant_id JOIN products p ON p.id = v.product_id
-    WHERE pi.purchase_id = ? ORDER BY pi.id`).bind(id).all();
-  const items = computeLanded(p, results);
+  const [{ results }, { results: costs }, { results: lots }] = await Promise.all([
+    env.DB.prepare(`SELECT pi.*, v.sku, v.option, v.retail_price, v.wholesale_price,
+        p.id AS product_id, p.name_km, p.name_en, p.photo_key, p.category_id
+      FROM purchase_items pi JOIN variants v ON v.id = pi.variant_id JOIN products p ON p.id = v.product_id
+      WHERE pi.purchase_id = ? ORDER BY pi.id`).bind(id).all(),
+    env.DB.prepare(`SELECT pc.*, ct.name AS type_name, ct.name_en AS type_name_en, u.name AS user_name FROM purchase_costs pc
+      LEFT JOIN cost_types ct ON ct.id = pc.cost_type_id LEFT JOIN users u ON u.id = pc.user_id
+      WHERE pc.purchase_id = ? ORDER BY pc.id`).bind(id).all(),
+    env.DB.prepare('SELECT * FROM lots WHERE purchase_id = ? ORDER BY id').bind(id).all(),
+  ]);
+  const costsTotal = r2(sum(costs.map((c) => c.amount)));
+  const items = computeLanded(results.map((it) => lineTotals(it, p)), costsTotal)
+    .map((it) => ({ ...it, lot: lots.find((l) => l.purchase_item_id === it.id) || null }));
   const totals = {
-    goods_cny: r2(sum(items.map((i) => i.qty * i.unit_cny))),
     units: sum(items.map((i) => i.qty)),
-    weight_kg: r2(sum(items.map((i) => i.qty * (i.weight_g || 0))) / 1000),
+    weight_kg: r2(sum(items.map((i) => i.total_g || 0)) / 1000),
+    goods_usd: r2(sum(items.map((i) => i.total_usd || 0))),
+    costs_usd: costsTotal,
     total_usd: r2(sum(items.map((i) => i.line_usd))),
   };
-  return { ...p, items, totals };
+  return { ...p, items, costs, totals };
 }
 
 route('GET', '/api/purchases', async ({ env }) => {
   const { results } = await env.DB.prepare(`SELECT pu.*, s.name AS supplier_name,
       (SELECT SUM(qty) FROM purchase_items WHERE purchase_id = pu.id) AS units,
       (SELECT COUNT(*) FROM purchase_items WHERE purchase_id = pu.id) AS lines,
-      (SELECT SUM(qty * unit_cny) FROM purchase_items WHERE purchase_id = pu.id) AS goods_cny
+      (SELECT ROUND(SUM(COALESCE(total_usd, qty * unit_cny / pu.cny_rate)), 2) FROM purchase_items WHERE purchase_id = pu.id) AS goods_usd,
+      (SELECT ROUND(COALESCE(SUM(amount), 0), 2) FROM purchase_costs WHERE purchase_id = pu.id) AS costs_usd,
+      (SELECT p.name_km FROM purchase_items pi JOIN variants v ON v.id = pi.variant_id JOIN products p ON p.id = v.product_id WHERE pi.purchase_id = pu.id LIMIT 1) AS product_name_km,
+      (SELECT p.name_en FROM purchase_items pi JOIN variants v ON v.id = pi.variant_id JOIN products p ON p.id = v.product_id WHERE pi.purchase_id = pu.id LIMIT 1) AS product_name_en
     FROM purchases pu LEFT JOIN suppliers s ON s.id = pu.supplier_id
     ORDER BY CASE WHEN pu.status IN ('ordered', 'warehouse', 'shipping') THEN 0 ELSE 1 END, pu.eta IS NULL, pu.eta, pu.id DESC LIMIT 300`).all();
   return json(results);
@@ -594,33 +732,38 @@ route('GET', '/api/purchases', async ({ env }) => {
 
 route('GET', '/api/purchases/:id', async ({ env, params }) => json(await loadPurchase(env, int(params.id))), 'owner');
 
-function purchaseHeader(b, settings) {
-  const rate = num(b.cny_rate, settings.cny_rate);
-  if (rate <= 0) throw new HttpError(400, 'bad_rate');
-  return [int(b.supplier_id) || null, str(b.forwarder), str(b.tracking), rate, num(b.agent_fee_pct, settings.agent_fee_pct),
-    num(b.domestic_ship_cny), num(b.freight_usd), num(b.other_fees_usd), b.alloc === 'value' ? 'value' : 'weight',
-    str(b.ordered_at), str(b.eta), str(b.notes)];
-}
+// Columns kept from the yuan era are filled with neutral values (rate 1, no fees).
+const purchaseHeader = (b) => [int(b.supplier_id) || null, str(b.forwarder), str(b.tracking), 1, 0, 0, 0, 0, 'weight', str(b.ordered_at), str(b.eta), str(b.notes)];
 
-function purchaseItemStmts(env, purchaseId, items) {
+function purchaseLines(items) {
   const clean = (items || []).filter((i) => int(i.variant_id) && int(i.qty) > 0);
   if (!clean.length) throw new HttpError(400, 'no_items');
-  return clean.map((i) => env.DB.prepare('INSERT INTO purchase_items (purchase_id, variant_id, qty, unit_cny, weight_g) VALUES (?, ?, ?, ?, ?)')
-    .bind(purchaseId, int(i.variant_id), int(i.qty), num(i.unit_cny), num(i.weight_g)));
+  for (const i of clean) if (num(i.total_usd) < 0 || num(i.total_g) < 0) throw new HttpError(400, 'bad_amount');
+  return clean;
+}
+const purchaseItemStmts = (env, purchaseId, items) => purchaseLines(items).map((i) => env.DB.prepare(
+  'INSERT INTO purchase_items (purchase_id, variant_id, qty, unit_cny, weight_g, total_usd, total_g) VALUES (?, ?, ?, ?, ?, ?, ?)')
+  .bind(purchaseId, int(i.variant_id), int(i.qty), r4(num(i.total_usd) / int(i.qty)), r2(num(i.total_g) / int(i.qty)), r2(num(i.total_usd)), r2(num(i.total_g))));
+function costStmt(env, purchaseId, c, userId) {
+  const amount = r2(c.amount);
+  if (amount <= 0) throw new HttpError(400, 'bad_amount');
+  return env.DB.prepare('INSERT INTO purchase_costs (purchase_id, cost_type_id, amount, note, user_id) VALUES (?, ?, ?, ?, ?)')
+    .bind(purchaseId, int(c.cost_type_id) || null, amount, str(c.note), userId);
 }
 
 route('POST', '/api/purchases', async ({ req, env, user }) => {
   const b = await body(req);
-  const settings = await getSettings(env);
   const status = OPEN_PURCHASE.includes(b.status) ? b.status : 'ordered';
-  if (!(b.items || []).some((i) => int(i.variant_id) && int(i.qty) > 0)) throw new HttpError(400, 'no_items');
+  purchaseLines(b.items);
+  const costs = (b.costs || []).filter((c) => num(c.amount) > 0);
   const p = await env.DB.prepare(`INSERT INTO purchases (supplier_id, forwarder, tracking, cny_rate, agent_fee_pct, domestic_ship_cny,
       freight_usd, other_fees_usd, alloc, ordered_at, eta, notes, status, created_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
-    .bind(...purchaseHeader(b, settings), status, user.id).first();
+    .bind(...purchaseHeader(b), status, user.id).first();
   try {
     await env.DB.batch([
       env.DB.prepare('UPDATE purchases SET code = ? WHERE id = ?').bind('PO-' + (100 + p.id), p.id),
       ...purchaseItemStmts(env, p.id, b.items),
+      ...costs.map((c) => costStmt(env, p.id, c, user.id)),
     ]);
   } catch (e) {
     await env.DB.prepare('DELETE FROM purchases WHERE id = ?').bind(p.id).run();
@@ -635,7 +778,7 @@ route('PATCH', '/api/purchases/:id', async ({ req, env, params }) => {
   const cur = await env.DB.prepare('SELECT * FROM purchases WHERE id = ?').bind(id).first();
   if (!cur) throw new HttpError(404, 'not_found');
   if (cur.status === 'received' || cur.status === 'cancelled') {
-    // Closed purchases: only notes and tracking can change.
+    // Closed purchases: only notes and tracking can change (costs have their own endpoint).
     await env.DB.prepare('UPDATE purchases SET notes = ?, tracking = ? WHERE id = ?').bind(str(b.notes), str(b.tracking), id).run();
     return json({ ok: true });
   }
@@ -644,49 +787,110 @@ route('PATCH', '/api/purchases/:id', async ({ req, env, params }) => {
     await env.DB.prepare('UPDATE purchases SET status = ?, eta = COALESCE(?, eta) WHERE id = ?').bind(b.status, str(b.eta), id).run();
     return json({ ok: true });
   }
-  const settings = await getSettings(env);
   const status = OPEN_PURCHASE.includes(b.status) ? b.status : cur.status;
   const stmts = [env.DB.prepare(`UPDATE purchases SET supplier_id = ?, forwarder = ?, tracking = ?, cny_rate = ?, agent_fee_pct = ?,
       domestic_ship_cny = ?, freight_usd = ?, other_fees_usd = ?, alloc = ?, ordered_at = ?, eta = ?, notes = ?, status = ? WHERE id = ?`)
-    .bind(...purchaseHeader(b, settings), status, id)];
+    .bind(...purchaseHeader(b), status, id)];
   if (b.items) stmts.push(env.DB.prepare('DELETE FROM purchase_items WHERE purchase_id = ?').bind(id), ...purchaseItemStmts(env, id, b.items));
   await env.DB.batch(stmts);
   return json({ ok: true });
 }, 'owner');
 
-// Receive a purchase: record counted and damaged units, add good units to stock at their landed cost,
-// and update each SKU's average cost. Freight/fees entered on the purchase should be final before this.
+// A cost added or removed after the batch arrived re-costs that batch only, and the sales taken from it.
+async function recostPurchase(env, id) {
+  const p = await loadPurchase(env, id);
+  if (p.status !== 'received') return p;
+  const stmts = [];
+  for (const it of p.items) {
+    if (!it.lot || it.landed_unit == null) continue;
+    stmts.push(env.DB.prepare('UPDATE purchase_items SET landed_unit = ? WHERE id = ?').bind(it.landed_unit, it.id),
+      env.DB.prepare('UPDATE lots SET unit_cost = ? WHERE id = ?').bind(it.landed_unit, it.lot.id));
+  }
+  if (stmts.length) await env.DB.batch(stmts);
+  await replayLots(env, p.items.map((i) => i.variant_id));
+  return loadPurchase(env, id);
+}
+
+route('POST', '/api/purchases/:id/costs', async ({ req, env, params, user }) => {
+  const id = int(params.id);
+  const cur = await env.DB.prepare('SELECT status FROM purchases WHERE id = ?').bind(id).first();
+  if (!cur) throw new HttpError(404, 'not_found');
+  if (cur.status === 'cancelled') throw new HttpError(400, 'already_closed');
+  await costStmt(env, id, await body(req), user.id).run();
+  return json(await recostPurchase(env, id));
+}, 'owner');
+
+route('DELETE', '/api/purchases/:id/costs/:cid', async ({ env, params }) => {
+  const id = int(params.id);
+  await env.DB.prepare('DELETE FROM purchase_costs WHERE id = ? AND purchase_id = ?').bind(int(params.cid), id).run();
+  return json(await recostPurchase(env, id));
+}, 'owner');
+
+// Receive a batch: counted and damaged units; good units go into stock as a new batch at their landed cost,
+// with selling prices suggested from that cost (or the prices sent). Costs can still be added afterwards.
 route('POST', '/api/purchases/:id/receive', async ({ req, env, params, user }) => {
   const id = int(params.id);
   const b = await body(req);
   const p = await loadPurchase(env, id);
   if (!OPEN_PURCHASE.includes(p.status)) throw new HttpError(400, 'already_closed');
+  const settings = await getSettings(env);
   const counts = Object.fromEntries((b.items || []).map((i) => [int(i.id), i]));
   const items = p.items.map((it) => {
     const c = counts[it.id] || {};
     const received = Math.max(0, int(c.received_qty, it.qty));
     const damaged = Math.min(received, Math.max(0, int(c.damaged_qty, 0)));
-    return { ...it, received_qty: received, damaged_qty: damaged };
+    return { ...it, received_qty: received, damaged_qty: damaged, price_in: c };
   });
-  const landed = computeLanded(p, items);
-  const stock = await stockOf(env, [...new Set(landed.map((i) => i.variant_id))]);
-  const stmts = [];
+  const landed = computeLanded(items, p.totals.costs_usd);
   for (const it of landed) {
-    stmts.push(env.DB.prepare('UPDATE purchase_items SET received_qty = ?, damaged_qty = ?, landed_unit = ? WHERE id = ?')
-      .bind(it.received_qty, it.damaged_qty, it.landed_unit, it.id));
-    if (it.good_qty > 0) {
-      const s = stock[it.variant_id];
-      const newCost = averageCost(s.stock, s.cost, it.good_qty, it.landed_unit);
-      s.cost = newCost;
-      s.stock += it.good_qty;
-      stmts.push(env.DB.prepare(`INSERT INTO stock_movements (variant_id, qty, type, ref_type, ref_id, unit_cost, note, user_id)
-        VALUES (?, ?, 'receive', 'purchase', ?, ?, ?, ?)`).bind(it.variant_id, it.good_qty, id, it.landed_unit, p.code, user.id));
-    }
+    await env.DB.prepare('UPDATE purchase_items SET received_qty = ?, damaged_qty = ?, landed_unit = ? WHERE id = ?')
+      .bind(it.received_qty, it.damaged_qty, it.landed_unit, it.id).run();
+    if (!(it.good_qty > 0)) continue;
+    const sug = await suggestPrices(env, it.landed_unit, it.category_id, settings);
+    const retail = num(it.price_in.retail_price) > 0 ? r2(it.price_in.retail_price) : sug.retail;
+    const wholesale = num(it.price_in.wholesale_price) > 0 ? r2(it.price_in.wholesale_price) : sug.wholesale;
+    const lot = await env.DB.prepare(`INSERT INTO lots (variant_id, purchase_id, purchase_item_id, source, unit_cost, retail_price, wholesale_price)
+      VALUES (?, ?, ?, 'purchase', ?, ?, ?) RETURNING id`).bind(it.variant_id, id, it.id, it.landed_unit, retail, wholesale).first();
+    const mv = await env.DB.prepare(`INSERT INTO stock_movements (variant_id, qty, type, ref_type, ref_id, unit_cost, note, user_id, lot_id)
+      VALUES (?, ?, 'receive', 'purchase', ?, ?, ?, ?, ?) RETURNING id`).bind(it.variant_id, it.good_qty, id, it.landed_unit, p.code, user.id, lot.id).first();
+    await env.DB.batch([
+      env.DB.prepare('UPDATE lots SET movement_id = ? WHERE id = ?').bind(mv.id, lot.id),
+      // First batch of a new product: its prices become the product's default prices too.
+      env.DB.prepare('UPDATE variants SET retail_price = CASE WHEN retail_price > 0 THEN retail_price ELSE ? END, wholesale_price = CASE WHEN wholesale_price > 0 THEN wholesale_price ELSE ? END WHERE id = ?')
+        .bind(retail, wholesale, it.variant_id),
+    ]);
   }
-  for (const [vid, s] of Object.entries(stock)) stmts.push(env.DB.prepare('UPDATE variants SET cost = ? WHERE id = ?').bind(r4(s.cost), int(vid)));
-  stmts.push(env.DB.prepare(`UPDATE purchases SET status = 'received', received_at = datetime('now') WHERE id = ?`).bind(id));
-  await env.DB.batch(stmts);
+  await env.DB.prepare(`UPDATE purchases SET status = 'received', received_at = datetime('now') WHERE id = ?`).bind(id).run();
+  await replayLots(env, landed.map((i) => i.variant_id));
   return json(await loadPurchase(env, id));
+}, 'owner');
+
+// ----- cost types (owner): the list used on batch costs -----
+route('GET', '/api/cost-types', async ({ env }) => json((await env.DB.prepare(`SELECT ct.*, (SELECT COUNT(*) FROM purchase_costs WHERE cost_type_id = ct.id) AS used
+  FROM cost_types ct ORDER BY ct.sort, ct.name`).all()).results), 'owner');
+async function costTypeValues(env, b, id = 0) {
+  const name = str(b.name);
+  if (!name) throw new HttpError(400, 'missing_fields');
+  if (await env.DB.prepare('SELECT id FROM cost_types WHERE lower(name) = lower(?) AND id != ?').bind(name, id).first()) throw new HttpError(409, 'name_taken');
+  return [name, str(b.name_en), int(b.sort) || 0, b.active === false || b.active === 0 ? 0 : 1];
+}
+route('POST', '/api/cost-types', async ({ req, env }) => {
+  const r = await env.DB.prepare('INSERT INTO cost_types (name, name_en, sort, active) VALUES (?, ?, ?, ?) RETURNING id').bind(...(await costTypeValues(env, await body(req)))).first();
+  return json({ id: r.id });
+}, 'owner');
+route('PATCH', '/api/cost-types/:id', async ({ req, env, params }) => {
+  const id = int(params.id);
+  const cur = await env.DB.prepare('SELECT * FROM cost_types WHERE id = ?').bind(id).first();
+  if (!cur) throw new HttpError(404, 'not_found');
+  await env.DB.prepare('UPDATE cost_types SET name = ?, name_en = ?, sort = ?, active = ? WHERE id = ?').bind(...(await costTypeValues(env, { ...cur, ...(await body(req)) }, id)), id).run();
+  return json({ ok: true });
+}, 'owner');
+route('DELETE', '/api/cost-types/:id', async ({ env, params }) => {
+  const id = int(params.id);
+  const u = await env.DB.prepare('SELECT COUNT(*) AS n FROM purchase_costs WHERE cost_type_id = ?').bind(id).first();
+  if (u.n) throw new HttpError(409, 'cost_type_in_use', { used: u.n });
+  await env.DB.prepare('DELETE FROM cost_types WHERE id = ?').bind(id).run();
+  return json({ ok: true });
 }, 'owner');
 
 // ----- customers -----
@@ -771,9 +975,8 @@ route('POST', '/api/customers/:id/payments', async ({ req, env, params, user }) 
 async function checkPrices(env, user, lines, tier, keep = {}) {
   if (can(user, 'order_price')) return;
   const ids = [...new Set(lines.map((l) => l.variant_id))];
-  const { results } = await env.DB.prepare(`SELECT id, retail_price, wholesale_price FROM variants WHERE id IN (${ids.map(() => '?').join(',')})`)
-    .bind(...ids).all();
-  const list = Object.fromEntries(results.map((v) => [v.id, tier === 'wholesale' && v.wholesale_price > 0 ? v.wholesale_price : v.retail_price]));
+  const { results } = await env.DB.prepare(VARIANT_STATS_SQL + ` WHERE v.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
+  const list = Object.fromEntries(results.map((x) => withForecast(x, {})).map((v) => [v.id, tier === 'wholesale' && v.wholesale_price > 0 ? v.wholesale_price : v.retail_price]));
   for (const l of lines) {
     const ok = [list[l.variant_id], keep[l.variant_id]].some((p) => p != null && Math.abs(r2(p) - l.unit_price) < 0.005);
     if (!ok) throw new HttpError(403, 'no_permission', { perm: 'order_price' });
@@ -865,11 +1068,12 @@ route('POST', '/api/orders', async ({ req, env, user, ctx }) => {
     if (after > (customer.credit_limit || 0) + 0.005 && !(b.allow_over_credit && user.role === 'owner'))
       throw new HttpError(409, 'over_credit_limit', { owed: r2(o.owed), limit: customer.credit_limit || 0, after, can_override: user.role === 'owner' });
   }
+  const khrRate = (await getSettings(env)).khr_rate || 4000;
   const o = await env.DB.prepare(`INSERT INTO orders (customer_id, channel, tier, subtotal, discount, delivery_fee, delivery_cost, total,
-      payment_method, paid_amount, courier, tracking, province, address, note, created_by)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+      payment_method, paid_amount, courier, tracking, province, address, note, created_by, khr_rate)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`)
     .bind(customer.id, str(b.channel) || 'other', b.tier === 'wholesale' ? 'wholesale' : 'retail', subtotal, discount, fee, r2(b.delivery_cost),
-      total, method, paid, str(b.courier), str(b.tracking), str(b.province), str(b.address), str(b.note), user.id).first();
+      total, method, paid, str(b.courier), str(b.tracking), str(b.province), str(b.address), str(b.note), user.id, khrRate).first();
   const code = 'PY-' + (1000 + o.id);
   try {
     await env.DB.batch([
@@ -887,6 +1091,7 @@ route('POST', '/api/orders', async ({ req, env, user, ctx }) => {
     await env.DB.prepare('DELETE FROM orders WHERE id = ?').bind(o.id).run();
     throw e;
   }
+  await replayLots(env, ids);
   if (env.TELEGRAM_BOT_TOKEN && ctx) {
     const { results: names } = await env.DB.prepare(`SELECT v.id, p.name_km || COALESCE(' ' || v.option, '') AS name FROM variants v
       JOIN products p ON p.id = v.product_id WHERE v.id IN (${ids.map(() => '?').join(',')})`).bind(...ids).all();
@@ -942,6 +1147,10 @@ route('PATCH', '/api/orders/:id', async ({ req, env, params, user }) => {
   }
   if (sets.length) stmts.unshift(env.DB.prepare(`UPDATE orders SET ${sets.join(', ')}, updated_at = datetime('now') WHERE id = ?`).bind(...vals, id));
   if (stmts.length) await env.DB.batch(stmts);
+  if (CLOSED_ORDER.includes(b.status) && b.status !== o.status) {
+    const { results } = await env.DB.prepare('SELECT DISTINCT variant_id FROM order_items WHERE order_id = ?').bind(id).all();
+    await replayLots(env, results.map((r) => r.variant_id));
+  }
   return json({ ok: true });
 });
 
@@ -988,6 +1197,7 @@ route('PUT', '/api/orders/:id/items', async ({ req, env, params, user }) => {
       .bind(vid, -delta[vid], delta[vid] > 0 ? 'sale' : 'cancel', id, o.code, user.id));
   }
   await env.DB.batch(stmts);
+  await replayLots(env, ids);
   return json({ ok: true, total });
 });
 
@@ -1201,19 +1411,21 @@ route('GET', '/api/reports/pnl', async ({ env, url }) => {
 route('GET', '/api/reports/stock', async ({ env }) => {
   const settings = await getSettings(env);
   const lead = settings.lead_time_days || 20;
-  const [{ results: variants }, { results: lastSale }, { results: firstIn }] = await Promise.all([
+  const [{ results: variants }, { results: lastSale }, { results: firstIn }, { results: lotVal }] = await Promise.all([
     env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1').all(),
     env.DB.prepare(`SELECT oi.variant_id, MAX(o.created_at) AS at FROM order_items oi JOIN orders o ON o.id = oi.order_id
       WHERE o.status NOT IN ('cancelled', 'returned') GROUP BY oi.variant_id`).all(),
     env.DB.prepare(`SELECT variant_id, MIN(created_at) AS at FROM stock_movements WHERE type = 'receive' GROUP BY variant_id`).all(),
+    env.DB.prepare('SELECT variant_id, SUM(remaining * unit_cost) AS v FROM lots WHERE remaining > 0 GROUP BY variant_id').all(),
   ]);
+  const lv = Object.fromEntries(lotVal.map((r) => [r.variant_id, r.v]));
   const ls = Object.fromEntries(lastSale.map((r) => [r.variant_id, r.at]));
   const fi = Object.fromEntries(firstIn.map((r) => [r.variant_id, r.at]));
   const daysSince = (sqlDate) => (sqlDate ? Math.floor((Date.now() - Date.parse(sqlDate.replace(' ', 'T') + 'Z')) / 86400e3) : null);
   const all = variants.map((v) => withForecast(v, settings));
   const dead = all.filter((v) => v.stock > 0).map((v) => {
     const idle = daysSince(ls[v.id] || fi[v.id]);
-    return { ...v, last_sale: ls[v.id] || null, idle_days: idle, value: r2(v.stock * v.cost),
+    return { ...v, last_sale: ls[v.id] || null, idle_days: idle, value: r2(lv[v.id] ?? v.stock * v.cost),
       bucket: idle === null ? null : idle >= 90 ? 90 : idle >= 60 ? 60 : idle >= 30 ? 30 : 0 };
   }).filter((v) => v.bucket).sort((a, b) => b.value - a.value);
   // Reorder when the stock left won't last past the lead time; suggest enough for the lead time + 30 days of sales.
@@ -1318,11 +1530,11 @@ route('GET', '/api/public/catalog', async ({ env }) => {
   const s = await getSettings(env);
   const [{ results: products }, { results: variants }, { results: cats }] = await Promise.all([
     env.DB.prepare(`SELECT id, name_km, name_en, category_id, photo_key FROM products WHERE active = 1 ORDER BY id DESC`).all(),
-    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1 AND v.retail_price > 0 ORDER BY v.id').all(),
+    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1 ORDER BY v.id').all(),
     env.DB.prepare('SELECT id, name, name_en, parent_id FROM categories WHERE active = 1 ORDER BY sort, name').all(),
   ]);
   const byProduct = {};
-  for (const v of variants)
+  for (const v of variants.map((x) => withForecast(x, s)).filter((x) => x.retail_price > 0))
     (byProduct[v.product_id] ||= []).push({
       option: v.option, price: v.retail_price,
       availability: v.stock > 0 ? 'in' : v.incoming > 0 ? 'pre' : 'out',
@@ -1381,7 +1593,7 @@ route('GET', '/api/dashboard', async ({ env, user }) => {
     incoming_units: sum(all.map((v) => v.incoming)),
     refund_due: refundDue,
   };
-  if (owner) out.stock_value = r2(sum(all.filter((v) => v.stock > 0).map((v) => v.stock * v.cost)));
+  if (owner) out.stock_value = r2((await env.DB.prepare('SELECT COALESCE(SUM(remaining * unit_cost), 0) AS v FROM lots WHERE remaining > 0').first()).v);
   return json(out);
 });
 
@@ -1408,6 +1620,7 @@ export default {
         const origin = req.headers.get('origin');
         if (origin && origin !== url.origin) throw new HttpError(403, 'bad_origin');
       }
+      await ensureLots(env);
       return await r.handler({ req, env, url, user, params, ctx });
     } catch (e) {
       if (e instanceof HttpError) return json({ error: e.message, ...(e.extra || {}) }, e.status);

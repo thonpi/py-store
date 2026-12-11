@@ -45,10 +45,10 @@ r = await O.get('/api/me'); ok('owner logged in', r.data.user?.role === 'owner',
 ok('default shop name', r.data.settings.shop_name === 'PY Store - ហាង ភីវ៉ាយ', r.data.settings.shop_name);
 
 section = '2 Settings';
-r = await O.put('/api/settings', { shop_phone: '010 000 000', shop_address: 'Phnom Penh', cny_rate: 7.1, khr_rate: 4100, agent_fee_pct: 3, telegram_chat_id: '-100123' });
+r = await O.put('/api/settings', { shop_phone: '010 000 000', shop_address: 'Phnom Penh', khr_rate: 4100, telegram_chat_id: '-100123' });
 ok('settings saved', r.status === 200 && r.data.khr_rate == 4100, r);
 r = await O.put('/api/settings', { shop_messenger: 'javascript:alert(1)' }); ok('unsafe link refused', r.status === 400, r);
-r = await O.put('/api/settings', { cny_rate: 0 }); ok('zero rate refused', r.status === 400, r);
+r = await O.put('/api/settings', { khr_rate: 0 }); ok('zero rate refused', r.status === 400, r);
 
 section = '3 Catalogue setup';
 r = await O.post('/api/categories', { name: 'Bags', retail_margin_pct: 60 }); ok('category', r.status === 200, r);
@@ -61,9 +61,15 @@ r = await O.put('/api/products/1/photo', undefined, PHOTO);
 const photoKey = r.data.photo_key; ok('photo uploaded', /^p1-\d+\.jpg$/.test(photoKey || ''), r);
 
 section = '4 Purchase pipeline';
-r = await O.post('/api/purchases', { supplier_id: 1, cny_rate: 7.1, agent_fee_pct: 3, domestic_ship_cny: 30, freight_usd: 37.5, eta: ETA1,
-  items: [{ variant_id: 1, qty: 60, unit_cny: 12, weight_g: 250 }, { variant_id: 2, qty: 40, unit_cny: 12, weight_g: 250 }] });
+// From the invoice: items, total box grams, total $. Costs: air cargo, China shipping, agent fee.
+r = await O.post('/api/purchases', { supplier_id: 1, eta: ETA1,
+  items: [{ variant_id: 1, qty: 60, total_g: 15000, total_usd: 101.4 }, { variant_id: 2, qty: 40, total_g: 10000, total_usd: 67.6 }],
+  costs: [{ cost_type_id: 1, amount: 37.5, note: 'Air cargo 25 kg' }, { cost_type_id: 2, amount: 4.23 }, { cost_type_id: 3, amount: 5.07 }] });
 ok('purchase ordered', r.data.id === 1, r);
+r = await O.get('/api/purchases/1');
+ok('per item worked out: 250 g, $1.69', r.data.items[0].unit_g === 250 && near(r.data.items[0].unit_usd, 1.69), r.data.items[0]);
+ok('batch costs total $46.80, shared by weight', near(r.data.totals.costs_usd, 46.8) && near(r.data.items[0].extra_usd, 28.08), r.data.totals);
+r = await O.post('/api/purchases', { items: [{ variant_id: 1, qty: 0, total_usd: 5 }] }); ok('batch without items refused', r.status === 400, r);
 for (const st of ['warehouse', 'shipping']) { r = await O.patch('/api/purchases/1', { status_only: true, status: st }); ok('purchase → ' + st, r.status === 200, r); }
 r = await O.get('/api/incoming'); ok('incoming shows 100 units', (Array.isArray(r.data) ? r.data : r.data.items || []).reduce((s, i) => s + i.qty, 0) === 100, r.data);
 r = await O.get('/api/products/1'); ok('forecast before receiving', r.data.variants[0].stock === 0 && r.data.variants[0].incoming === 60, r.data.variants[0]);
@@ -74,9 +80,16 @@ const [blk, pnk] = r.data.variants;
 ok('stock after receive 60 / 38', blk.stock === 60 && pnk.stock === 38, [blk.stock, pnk.stock]);
 ok('landed cost black ≈ $2.16', near(blk.cost, 2.159, 0.01), blk.cost);
 ok('damaged units raise pink cost', pnk.cost > blk.cost, [blk.cost, pnk.cost]);
+ok('each line became a batch with suggested prices', r.data.lots.length === 2 && r.data.lots.every((l) => l.retail_price > 0 && l.wholesale_price > 0), r.data.lots);
+r = await O.post('/api/purchases/1/costs', { cost_type_id: 4, amount: 10, note: 'customs' });
+ok('cost added after receiving re-costs the batch', near(r.data.items[0].lot.unit_cost, 2.259, 0.01), r.data.items[0].lot);
+r = await O.del('/api/purchases/1/costs/' + r.data.costs.at(-1).id);
+ok('removing it restores the cost', near(r.data.items[0].lot.unit_cost, 2.159, 0.01), r.data.items[0].lot);
 r = await O.patch('/api/products/1', { variants: [{ id: 1, retail_price: 5.5, wholesale_price: 3.5 }, { id: 2, retail_price: 5.5, wholesale_price: 3.5 }] });
-ok('prices set', r.status === 200, r);
-r = await O.post('/api/purchases', { cny_rate: 7.1, eta: ETA2, items: [{ variant_id: 1, qty: 100, unit_cny: 11.5, weight_g: 250 }] });
+ok('default prices set', r.status === 200, r);
+for (const l of (await O.get('/api/products/1')).data.lots) await O.patch('/api/lots/' + l.id, { retail_price: 5.5, wholesale_price: 3.5 });
+r = await O.get('/api/products/1'); ok('batch prices set', r.data.variants.every((v) => v.retail_price === 5.5 && v.wholesale_price === 3.5), r.data.variants);
+r = await O.post('/api/purchases', { eta: ETA2, items: [{ variant_id: 1, qty: 100, total_g: 25000, total_usd: 162 }] });
 ok('repeat order of best seller logged as incoming', r.status === 200, r);
 r = await O.get('/api/products/1'); ok('forecast = stock + incoming', r.data.variants[0].forecast === 160 && r.data.variants[0].next_eta === ETA2, r.data.variants[0]);
 
@@ -85,7 +98,7 @@ r = await O.post('/api/users', { name: 'Staff A', username: 'staffa', password: 
 r = await S.post('/api/login', { username: 'staffa', password: 'staffpass1' }); ok('staff login', r.status === 200, r);
 r = await S.get('/api/me'); ok('staff default permissions', JSON.stringify(r.data.user.perms) === '["order_price","order_cancel","preorder","customer_payment"]', r.data.user);
 r = await S.get('/api/products'); const sv = r.data[0];
-ok('staff sees no cost / supplier / link', !('cost' in sv.variants[0]) && !('last_cny' in sv.variants[0]) && !sv.source_url && !sv.supplier_id, sv);
+ok('staff sees no cost / supplier / link', !('cost' in sv.variants[0]) && !('last_unit_usd' in sv.variants[0]) && !sv.source_url && !sv.supplier_id, sv);
 for (const p of ['/api/purchases', '/api/reports/pnl', '/api/reports/stock', '/api/suppliers', '/api/users', '/api/expenses', '/api/cod/open'])
   { r = await S.get(p); ok('staff blocked from ' + p, r.status === 403, r.status); }
 
@@ -236,6 +249,102 @@ r = await S.post('/api/stock/adjust', { variant_id: 1, type: 'receive', qty: 1, 
 r = await S.post('/api/expenses', { category: 'packaging', amount: 2, method: 'cash' }); ok('staff expense allowed when ticked', !!r.data.id, r);
 r = await S.get('/api/expenses'); ok('staff sees only own expenses', r.data.own === true && r.data.expenses.length === 1, r.data);
 r = await S.get('/api/reports/pnl'); ok('profit still hidden from staff', r.status === 403, r);
+
+section = '17 Batches (oldest first) and riel per order';
+r = await O.post('/api/cost-types', { name: 'វេចខ្ចប់', name_en: 'Packing' }); const ctid = r.data.id; ok('cost type added', !!ctid, r);
+r = await O.post('/api/cost-types', { name: 'វេចខ្ចប់' }); ok('duplicate cost type refused', r.status === 409, r);
+r = await O.del('/api/cost-types/1'); ok('cost type in use cannot be deleted', r.status === 409 && r.data.error === 'cost_type_in_use', r);
+r = await O.del('/api/cost-types/' + ctid); ok('unused cost type deleted', r.status === 200, r);
+r = await S.get('/api/cost-types'); ok('staff cannot see cost types', r.status === 403, r.status);
+r = await O.post('/api/products', { name_km: 'ចង្កៀង', name_en: 'Lamp', category_id: 1, variants: [{ option: 'White', retail_price: 9 }] });
+const lampId = r.data.id; const lamp = (await O.get('/api/products/' + lampId)).data.variants[0].id;
+r = await O.post('/api/purchases', { items: [{ variant_id: lamp, qty: 2, total_usd: 4, total_g: 600 }] }); const pa = r.data.id;
+await O.post(`/api/purchases/${pa}/receive`, { items: [{ id: (await O.get('/api/purchases/' + pa)).data.items[0].id, retail_price: 5, wholesale_price: 4 }] });
+r = await O.post('/api/purchases', { items: [{ variant_id: lamp, qty: 3, total_usd: 9, total_g: 900 }] }); const pb = r.data.id;
+await O.post(`/api/purchases/${pb}/receive`, { items: [{ id: (await O.get('/api/purchases/' + pb)).data.items[0].id, retail_price: 7, wholesale_price: 6 }] });
+const lampV = async () => (await O.get('/api/products/' + lampId)).data.variants[0];
+r = await lampV(); ok('two batches: price is the older batch ($5)', r.stock === 5 && r.retail_price === 5 && r.base_retail_price === 9, r);
+r = await S.post('/api/orders', { customer: { phone: '015 555 555' }, channel: 'facebook', items: [{ variant_id: lamp, qty: 2, unit_price: 5 }], allow_preorder: true });
+const la = r.data.id; ok('staff sells at the batch price without bargaining permission', r.status === 200, r);
+r = await lampV(); ok('first batch sold out → price moves to $7', r.retail_price === 7 && r.cost === 3, r);
+r = await O.post('/api/orders', { customer: { phone: '015 555 555' }, channel: 'facebook', items: [{ variant_id: lamp, qty: 2, unit_price: 7 }] }); const lb = r.data.id;
+r = await O.get('/api/orders/' + la); ok('first sale costed at batch 1 ($2)', r.data.items[0].unit_cost === 2, r.data.items[0]);
+r = await O.get('/api/orders/' + lb); ok('second sale costed at batch 2 ($3)', r.data.items[0].unit_cost === 3, r.data.items[0]);
+r = await O.post(`/api/purchases/${pb}/costs`, { cost_type_id: 1, amount: 3 });
+r = await O.get('/api/orders/' + lb); ok('late cost on batch 2 changes only its sales ($4)', r.data.items[0].unit_cost === 4, r.data.items[0]);
+r = await O.get('/api/orders/' + la); ok('batch 1 sales untouched', r.data.items[0].unit_cost === 2, r.data.items[0]);
+await O.patch('/api/orders/' + la, { status: 'cancelled' });
+r = await lampV(); ok('cancel returns units to batch 1 → price back to $5', r.stock === 3 && r.retail_price === 5, r);
+r = await S.get('/api/products/' + lampId); ok('staff sees batches without cost', r.data.lots.length === 2 && r.data.lots.every((l) => !('unit_cost' in l)), r.data.lots);
+r = await O.get('/api/dashboard'); ok('stock value counts each batch at its own cost', r.data.stock_value > 0, r.data.stock_value);
+ok('order keeps the riel rate of its day (4100)', (await O.get('/api/orders/' + lb)).data.khr_rate === 4100, null);
+await O.put('/api/settings', { khr_rate: 4200 });
+r = await O.post('/api/orders', { customer: { phone: '015 555 555' }, channel: 'facebook', items: [{ variant_id: lamp, qty: 1, unit_price: 5 }] });
+ok('new order uses the new rate; old order keeps 4100', (await O.get('/api/orders/' + r.data.id)).data.khr_rate === 4200 && (await O.get('/api/orders/' + lb)).data.khr_rate === 4100, null);
+
+section = '18 Production scenarios (edge cases)';
+r = await O.post('/api/products', { name_km: 'កែវ', name_en: 'Mug', category_id: 1, variants: [{ option: 'Blue', retail_price: 4, wholesale_price: 3, cost: 1 }] });
+const mugId = r.data.id; const mug = (await O.get('/api/products/' + mugId)).data.variants[0].id;
+const mugV = async () => (await O.get('/api/products/' + mugId)).data;
+const lotsOf = async () => (await mugV()).lots.sort((a, b) => a.id - b.id);
+const cust = { phone: '016 777 888', name: 'Scenario' };
+// Pre-order before any batch: costed at the batch that fills it.
+r = await O.post('/api/orders', { customer: cust, channel: 'facebook', items: [{ variant_id: mug, qty: 3, unit_price: 4 }], allow_preorder: true });
+const pre = r.data.id; ok('pre-order with no stock accepted', r.status === 200, r);
+r = await O.post('/api/purchases', { items: [{ variant_id: mug, qty: 5, total_usd: 10, total_g: 1500 }] }); const pm1 = r.data.id;
+r = await O.post(`/api/purchases/${pm1}/receive`, { items: [{ id: (await O.get('/api/purchases/' + pm1)).data.items[0].id, retail_price: 6, wholesale_price: 5 }] });
+ok('batch received', r.data.status === 'received', r.data);
+r = await O.get('/api/orders/' + pre); ok('pre-order costed at the batch that filled it ($2)', r.data.items[0].unit_cost === 2, r.data.items[0]);
+let L = await lotsOf(); ok('batch keeps only what is left after the pre-order (2)', L[0].remaining === 2, L);
+ok('price is now the batch price ($6), default stays $4', (await mugV()).variants[0].retail_price === 6 && (await mugV()).variants[0].base_retail_price === 4, (await mugV()).variants[0]);
+// Edit an order's items: the difference goes back to its batch.
+r = await O.post('/api/orders', { customer: cust, channel: 'facebook', items: [{ variant_id: mug, qty: 2, unit_price: 6 }] }); const eo = r.data.id;
+ok('batch emptied by the second order', (await lotsOf())[0].remaining === 0, await lotsOf());
+r = await O.put(`/api/orders/${eo}/items`, { items: [{ variant_id: mug, qty: 1, unit_price: 6 }] }); ok('order items edited', r.status === 200, r);
+ok('one unit back in the batch', (await lotsOf())[0].remaining === 1, await lotsOf());
+// Return after delivery: units go back to the batch they came from.
+for (const st of ['confirmed', 'packed', 'shipped', 'delivered']) await O.patch('/api/orders/' + eo, { status: st, ...(st === 'shipped' ? { tracking: 'T1' } : {}) });
+r = await O.patch('/api/orders/' + eo, { status: 'returned' }); ok('order returned', r.status === 200, r);
+ok('returned unit back in its batch (2)', (await lotsOf())[0].remaining === 2, await lotsOf());
+// Owner stock-in is its own batch, at its own cost and the default price.
+r = await O.post('/api/stock/adjust', { variant_id: mug, type: 'receive', qty: 4, unit_cost: 3, note: 'local buy' }); ok('stock-in with cost', r.status === 200, r);
+L = await lotsOf(); ok('stock-in became a batch at $3, priced at the default $4', L.length === 2 && L[1].unit_cost === 3 && L[1].retail_price === 4 && L[1].remaining === 4, L);
+// A recount down takes from the oldest batch; the price moves on when it empties.
+const stockNow = (await mugV()).variants[0].stock;
+r = await O.post('/api/stock/adjust', { variant_id: mug, type: 'adjust', qty: -2, note: 'count' }); ok('recount down', r.status === 200 && (await mugV()).variants[0].stock === stockNow - 2, r);
+r = await mugV(); ok('oldest batch emptied → price moves to $4, cost to $3', r.lots.find((l) => l.unit_cost === 2).remaining === 0 && r.variants[0].retail_price === 4 && r.variants[0].cost === 3, r.variants[0]);
+r = await S.post('/api/stock/adjust', { variant_id: mug, type: 'damage', qty: -1, note: 'broken' }); ok('staff damage (permission ticked)', r.status === 200, r);
+ok('damage taken from the selling batch', (await lotsOf())[1].remaining === 3, await lotsOf());
+// Cost typed on the product form is ignored once batches exist.
+await O.patch('/api/products/' + mugId, { variants: [{ id: mug, cost: 9 }] });
+ok('typed cost ignored when the SKU has batches', (await mugV()).variants[0].cost === 3, (await mugV()).variants[0].cost);
+// Open batch: edit lines, cost before arrival, cancel.
+r = await O.post('/api/purchases', { items: [{ variant_id: mug, qty: 10, total_usd: 20, total_g: 3000 }] }); const pm2 = r.data.id;
+r = await O.patch('/api/purchases/' + pm2, { items: [{ variant_id: mug, qty: 8, total_usd: 20, total_g: 2400 }] }); ok('open batch lines edited', r.status === 200, r);
+r = await O.post(`/api/purchases/${pm2}/costs`, { cost_type_id: 1, amount: 4 });
+ok('cost before arrival included in landed cost ($3.00)', r.data.items[0].landed_unit === 3 && r.data.items[0].unit_usd === 2.5, r.data.items[0]);
+r = await O.post(`/api/purchases/${pm2}/costs`, { cost_type_id: 1, amount: 0 }); ok('zero cost refused', r.status === 400, r);
+r = await O.post('/api/purchases', { items: [{ variant_id: mug, qty: 2, total_usd: -5 }] }); ok('negative total refused', r.status === 400, r);
+r = await O.patch('/api/purchases/' + pm2, { status_only: true, status: 'cancelled' }); ok('batch cancelled', r.status === 200, r);
+r = await O.post(`/api/purchases/${pm2}/receive`, { items: [] }); ok('cancelled batch cannot be received', r.status === 400, r);
+r = await O.post(`/api/purchases/${pm2}/costs`, { cost_type_id: 1, amount: 1 }); ok('no costs on a cancelled batch', r.status === 400, r);
+r = await O.get('/api/incoming'); ok('cancelled batch not incoming', !(Array.isArray(r.data) ? r.data : []).some((i) => i.purchase_id === pm2), r.data);
+// Receiving more damaged than received is capped; nothing good → no batch.
+r = await O.post('/api/purchases', { items: [{ variant_id: mug, qty: 2, total_usd: 4 }] }); const pm3 = r.data.id;
+r = await O.post(`/api/purchases/${pm3}/receive`, { items: [{ id: (await O.get('/api/purchases/' + pm3)).data.items[0].id, received_qty: 2, damaged_qty: 5 }] });
+ok('all damaged: received, no batch, no stock', r.data.status === 'received' && !r.data.items[0].lot && r.data.items[0].damaged_qty === 2, r.data.items[0]);
+// Lot price can't go negative; staff can't touch batches or purchases.
+r = await O.patch('/api/lots/' + (await lotsOf())[1].id, { retail_price: -3, wholesale_price: 2 }); ok('negative batch price stored as 0', (await lotsOf())[1].retail_price === 0, await lotsOf());
+await O.patch('/api/lots/' + (await lotsOf())[1].id, { retail_price: 4.5, wholesale_price: 3.5 });
+r = await S.patch('/api/lots/' + (await lotsOf())[1].id, { retail_price: 1 }); ok('staff cannot change batch prices', r.status === 403, r.status);
+r = await S.post(`/api/purchases/${pm1}/costs`, { cost_type_id: 1, amount: 1 }); ok('staff cannot add batch costs', r.status === 403, r.status);
+r = await S.get('/api/purchases/' + pm1); ok('staff cannot open a purchase', r.status === 403, r.status);
+r = await S.get('/api/products/' + mugId); ok('staff: no cost anywhere on the product', !JSON.stringify(r.data).match(/"(cost|unit_cost|last_unit_usd)"/), null);
+// Reports still add up.
+r = await O.get('/api/reports/stock'); ok('stock report works', r.status === 200, r.status);
+r = await O.get('/api/reports/pnl?month=' + MONTH); ok('P&L costs of sales are numbers', r.status === 200 && typeof r.data.rows[0].cogs === 'number', r.data.rows?.[0]);
+r = await X.get('/api/public/catalog'); const cm = JSON.stringify(r.data);
+ok('public catalogue shows the batch price ($4.50), no cost', r.status === 200 && cm.includes('4.5') && !/"(cost|unit_cost)"/.test(cm), cm.slice(0, 300));
 
 const failed = results.filter((x) => !x.pass);
 let last = '';

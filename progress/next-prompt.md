@@ -1,9 +1,9 @@
 Resume PY Store (folder: P Work/PY-Store).
 
-**Read first:** `PY-Store/CLAUDE.md`, then `node backlog/board.mjs`.
+**Read first:** `PY-Store/CLAUDE.md` (now has UI rules from the owner), then `node backlog/board.mjs`.
 
 ## Where things stand
-- **Live:** https://store.pydigital.dev, deployed 2026-12-10.
+- **Live:** https://store.pydigital.dev, last deployed 2026-12-10.
   - D1 `py-store` and R2 `py-store-photos`, both APAC
   - migrations 0001–0006 applied
   - owner account created
@@ -11,18 +11,44 @@ Resume PY Store (folder: P Work/PY-Store).
   - first live backup: `app/backups/py-store-2026-12-10.sql` (kept out of git)
 - **Code:** in git at github.com/thonpi/py-store (branch `main`). The user commits and pushes.
   - Claude never adds itself to commits: no Co-Authored-By, no "Generated with".
-- **No story is in progress.** Every story Claude owns is **In Review** (PYS-11, PYS-17 to 30), waiting for the user to use the live app.
-- **Full local acceptance test on a fresh database, all passing:**
-  - 89 API checks covering a whole shop day
-  - 68 screen visits as owner and staff, in Khmer and English, with no errors
-  - an order taken through the screens, and the shop page
-  - now in the repo: `npm run test:acceptance` (125 API + 92 screen checks)
+- **Built 2026-12-11, local only, NOT committed, NOT deployed:** PYS-31 to PYS-37, all In Review.
+  - **PYS-32, USD + riel only:** yuan removed from Settings and purchases; every order keeps its own riel rate (`orders.khr_rate`).
+  - **PYS-33, purchase batches:**
+    - one product per batch, one line per option, entered as items + total grams + total $; per-item figures are worked out
+    - batch costs (type + amount + note) can be added or removed at any time
+    - cost types are their own owner list (`#/cost-types`)
+  - **PYS-34, batch costing:**
+    - `lots` table; the oldest batch sells first
+    - each batch has its own cost and selling price
+    - a late cost re-costs only that batch and its sales
+    - `replayLots()` rebuilds the caches after every stock write; `ensureLots()` builds everything once after the migration
+  - **PYS-31, picker:** our own option picker for every `<select>` (`public/picker.js`), with room for the arrow.
+  - **PYS-35, navigation:**
+    - the header and menu stay; only the page area changes
+    - scroll and the search box are kept on filter changes, and filters apply as you type or choose
+    - GETs are cached for 3 s
+  - **PYS-36/37, UI review and owner design notes:**
+    - batch screens use stacked cards on phones
+    - aligned form rows (subgrid) and top-aligned table rows
+    - table cells never flex
+    - no overscroll gap
+    - loading bar with real progress, and the page blurs while loading
+    - row saves (suppliers, cost types) keep the other rows; "Save all"
+    - shared components in `public/ui.js`
+  - **Migration `0007_batches_usd.sql`:**
+    - tested against seeded old-style data (old yuan purchase plus a stock-out): converts it to USD lines, cost lines and batches
+    - the Worker builds batch balances on the first request
+  - **Tests, all passing:** `npm test` (8 checks); `npm run test:acceptance` (183 API + 112 screen checks), including a final pre-production audit round (edge-case scenarios + phone screen sweep, owner and staff).
 - **Local dev data** in `app/.wrangler/` is test data (login owner / secret123). The live site has its own data.
 
 ## Next items, in order
-1. **PYS-9, user review:** the user runs the live app. Fix what comes in through `/defect` and `/change`, and move In Review items to Done as they're accepted.
-2. **PYS-28 refunds, PYS-29 categories, PYS-30 acceptance tests:** built and In Review. Live since 2026-12-10 (migration 0006 applied). Run `npm run test:acceptance` before deploying.
-3. **Every deploy, after asking the user:** `npm run db:migrate` (only if there's a new migration), `npm run deploy`, then `npm run backup`.
+1. The user reviews the local build and commits. Then, **after asking**:
+   - `npm run backup` (live, before the migration)
+   - `npm run db:migrate` (applies 0007)
+   - `npm run deploy`
+   - check the live purchase, product and settings pages
+2. **PYS-9, user review:** fix what comes in through `/defect` and `/change`; move In Review items to Done as they're accepted.
+3. **Maintainability follow-up:** about 16 hand-written number inputs remain in tables in `app.js`. Move them to `numField` / shared row pieces when those screens are touched. Consider splitting `app.js` by screen.
 
 ## Waiting on the user
 - PYS-9: use the live app and give feedback
@@ -36,5 +62,4 @@ Resume PY Store (folder: P Work/PY-Store).
 ## Start with
 `/tracker`, then `/run`. Open Claude Code in the PY-Store folder so the project commands load.
 
-Stop reason: user asked for a clean stop after the deploy and the full local test.
-Stopped: 2026-12-10 (+07)
+Stopped: 2026-12-11 (+07), mid-session handover after building PYS-31 to 37.

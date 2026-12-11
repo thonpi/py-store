@@ -1,19 +1,16 @@
 import { t, getLang, setLang, PROVINCES, DICT } from './i18n.js';
+import './picker.js';
+import { esc, n, r2, money, moneyText, opt, field, numField, kv } from './ui.js';
 
 // ---------- state & helpers ----------
 const S = { me: null, settings: {}, cats: [], suppliers: [], products: null };
 const $ = (sel, root = document) => root.querySelector(sel);
 const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 const owner = () => S.me?.role === 'owner';
 // Staff permissions the owner switches on per person (Settings → Users). The server enforces them too.
 const PERMS = ['order_price', 'order_cancel', 'preorder', 'customer_payment', 'stock_adjust', 'expense_add', 'cod_settle'];
 const can = (perm) => owner() || (S.me?.perms || []).includes(perm);
-const n = (x) => Number(x) || 0;
-const r2 = (x) => Math.round(n(x) * 100) / 100;
-const money = (x) => `<span class="money">${n(x) < 0 ? '-' : ''}$${Math.abs(n(x)).toFixed(2)}</span>`;
-const moneyText = (x) => `$${n(x).toFixed(2)}`;
-const khr = (x) => `${(Math.round((n(x) * n(S.settings.khr_rate || 4000)) / 100) * 100).toLocaleString('en-US')}៛`;
+const khr = (x, rate) => `${(Math.round((n(x) * n(rate || S.settings.khr_rate || 4000)) / 100) * 100).toLocaleString('en-US')}៛`;
 const pct = (x) => `${Math.round(x * 100)}%`;
 const parseDate = (s) => (s ? new Date(s.includes('T') ? s : s.replace(' ', 'T') + 'Z') : null);
 const fmtDate = (s, time = true) => {
@@ -45,8 +42,6 @@ const catOptions = (sel, keep) => catOrdered(keep || ((c) => c.active || c.id ==
 // A product is "in" a category when it is mapped to it or to one of its sub-categories.
 const inCat = (id, cat) => !cat || String(id) === String(cat) || String(catById(id)?.parent_id) === String(cat);
 const badge = (status) => `<span class="badge ${esc(status)}">${esc(t('st_' + status))}</span>`;
-const opt = (value, label, sel) => `<option value="${esc(value)}"${String(sel ?? '') === String(value) ? ' selected' : ''}>${esc(label)}</option>`;
-const field = (name, label, value = '', attrs = '') => `<div><label for="f-${name}">${esc(label)}</label><input id="f-${name}" name="${name}" value="${esc(value ?? '')}" ${attrs}></div>`;
 const query = () => Object.fromEntries(new URLSearchParams(location.hash.split('?')[1] || ''));
 const go = (hash) => { location.hash = hash; };
 
@@ -58,8 +53,42 @@ function toast(msg, bad = false) {
   toast.tm = setTimeout(() => (el.className = ''), 2600);
 }
 
+// GETs are kept 3 seconds so quick taps between filters and pages don't refetch; any save clears them.
+const apiCache = new Map();
 async function api(path, opts = {}) {
-  const init = { method: opts.method || 'GET', headers: {} };
+  const method = opts.method || 'GET';
+  if (method !== 'GET') apiCache.clear();
+  else {
+    const hit = apiCache.get(path);
+    if (hit && Date.now() - hit.at < 3000) return structuredClone(await hit.p);
+  }
+  const p = apiCall(path, { ...opts, method });
+  if (method === 'GET' && path !== '/api/me') {
+    apiCache.set(path, { at: Date.now(), p });
+    p.catch(() => apiCache.delete(path));
+  }
+  return structuredClone(await p);
+}
+// Top loading bar: fills as the requests started for this screen finish (done ÷ started).
+const load = { started: 0, done: 0, tm: 0 };
+function loadBar() {
+  const bar = $('#pbar');
+  if (!bar) return;
+  clearTimeout(load.tm);
+  if (load.done < load.started) {
+    bar.classList.add('on');
+    bar.firstElementChild.style.width = `${15 + 75 * (load.done / load.started)}%`;
+  } else {
+    bar.firstElementChild.style.width = '100%';
+    load.tm = setTimeout(() => { bar.classList.remove('on'); bar.firstElementChild.style.width = '0'; load.started = load.done = 0; }, 250);
+  }
+}
+async function apiCall(path, opts) {
+  load.started++; loadBar();
+  try { return await apiFetch(path, opts); } finally { load.done++; loadBar(); }
+}
+async function apiFetch(path, opts) {
+  const init = { method: opts.method, headers: {} };
   if (opts.body !== undefined) {
     if (opts.raw) {
       init.body = opts.body;
@@ -119,24 +148,22 @@ function marginTag(price, cost) {
   return `<span class="badge ${m < 0 ? 'bad' : low ? 'warn' : 'ok'}">${pct(m)}</span>`;
 }
 
-// Same landed-cost formula as the server (worker/index.js computeLanded), for live preview while typing.
-function computeLanded(p, items) {
-  const goods = items.map((i) => n(i.qty) * n(i.unit_cny));
-  const gT = goods.reduce((a, b) => a + b, 0);
-  const w = items.map((i) => n(i.qty) * n(i.weight_g));
-  const wT = w.reduce((a, b) => a + b, 0);
-  const fee = 1 + n(p.agent_fee_pct) / 100;
-  const shared = n(p.freight_usd) + n(p.other_fees_usd);
-  const byW = p.alloc === 'weight' && wT > 0;
-  const rate = n(p.cny_rate) || 1;
+// Same split as the server (worker/index.js computeLanded): a line is items + total grams + total $;
+// the batch's costs are shared by weight, else by value, else by item count.
+const total = (xs) => xs.reduce((a, b) => a + b, 0);
+function computeLanded(items, costsTotal = 0) {
+  const w = items.map((i) => n(i.total_g)), wT = total(w);
+  const v = items.map((i) => n(i.total_usd)), vT = total(v);
+  const q = items.map((i) => n(i.qty)), qT = total(q);
   return items.map((it, k) => {
-    const dom = gT > 0 ? (n(p.domestic_ship_cny) * goods[k]) / gT : 0;
-    const china = ((goods[k] + dom) * fee) / rate;
-    const share = byW ? w[k] / wT : gT > 0 ? goods[k] / gT : 1 / items.length;
-    const total = china + shared * share;
-    return { total, unit: n(it.qty) > 0 ? total / n(it.qty) : 0 };
+    const share = wT > 0 ? w[k] / wT : vT > 0 ? v[k] / vT : qT > 0 ? q[k] / qT : 0;
+    const line = v[k] + n(costsTotal) * share;
+    return { line, extra: n(costsTotal) * share, unit_g: q[k] ? w[k] / q[k] : 0, unit_usd: q[k] ? v[k] / q[k] : 0, unit: q[k] ? line / q[k] : 0 };
   });
 }
+const costTypeName = (c) => (getLang() === 'en' && c.type_name_en ? c.type_name_en : c.type_name) || t('other');
+const costTypeOptions = (sel) => (S.costTypes || []).filter((c) => c.active || c.id == sel)
+  .map((c) => opt(c.id, getLang() === 'en' && c.name_en ? c.name_en : c.name, sel)).join('');
 
 // ---------- shell ----------
 const NAV = [
@@ -145,7 +172,6 @@ const NAV = [
 ];
 
 function shell() {
-  const cur = '#/' + (location.hash.replace(/^#\/?/, '').split(/[/?]/)[0] || '');
   return `
   <header class="top">
     <a class="brand" href="#/">${brandHtml()}</a>
@@ -156,32 +182,126 @@ function shell() {
     </div>
   </header>
   <div class="layout">
-    <nav class="side">${NAV.filter(([, , show]) => !show || show()).map(([h, k]) =>
-      `<a href="${h}" class="${cur === h || (h !== '#/' && cur.startsWith(h)) ? 'on' : ''}">${esc(t(k))}</a>`).join('')}</nav>
+    <nav class="side">${NAV.filter(([, , show]) => !show || show()).map(([h, k]) => `<a href="${h}">${esc(t(k))}</a>`).join('')}</nav>
     <main id="view"><p class="muted">${esc(t('loading'))}</p></main>
   </div>
-  ${location.hash.startsWith('#/orders/new') ? '' : `<a class="fab" href="#/orders/new">+ ${esc(t('new_order'))}</a>`}`;
+  <a class="fab" href="#/orders/new">+ ${esc(t('new_order'))}</a>`;
+}
+function markNav() {
+  const cur = '#/' + (location.hash.replace(/^#\/?/, '').split(/[/?]/)[0] || '');
+  $$('nav.side a').forEach((a) => { const h = a.getAttribute('href'); a.classList.toggle('on', cur === h || (h !== '#/' && cur.startsWith(h))); });
+  const fab = $('.fab');
+  if (fab) fab.hidden = !['/', '/orders', '/products', '/customers'].includes(location.hash.replace(/^#/, '').split('?')[0] || '/');
 }
 
+// Only the page area changes when you move around: the header and menu stay, and when only the
+// filters change (same page) the scroll position and the search box you are typing in are kept.
+let lastPath = null, shellKey = null, renderSeq = 0;
 async function render() {
   const app = $('#app');
   document.documentElement.lang = getLang();
   document.title = shopName();
-  if (!S.me) return renderAuth(app);
-  app.innerHTML = shell();
-  $('#lang').onclick = () => { setLang(getLang() === 'km' ? 'en' : 'km'); render(); };
-  $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); S.me = null; render(); };
+  if (!S.me) { shellKey = null; lastPath = null; return renderAuth(app); }
+  const key = [S.me.id, S.me.role, getLang(), shopName()].join('|');
+  if (shellKey !== key || !$('#view')) {
+    app.innerHTML = shell();
+    shellKey = key;
+    lastPath = null;
+    $('#lang').onclick = () => { setLang(getLang() === 'km' ? 'en' : 'km'); render(); };
+    $('#logout').onclick = async () => { await api('/api/logout', { method: 'POST' }); S.me = null; render(); };
+  }
+  markNav();
   const view = $('#view');
   const path = location.hash.replace(/^#/, '').split('?')[0] || '/';
+  const samePage = path === lastPath;
+  lastPath = path;
+  const seq = ++renderSeq;
+  const act = document.activeElement;
+  const keep = samePage && act && view.contains(act) && act.name ? { name: act.name, el: act } : null;
+  const y = window.scrollY;
   const match = ROUTES.find(([re]) => re.test(path));
+  const busy = setTimeout(() => { if (seq === renderSeq) view.classList.add('busy'); }, 120);
   try {
     if (!match) throw new Error(t('err_not_found'));
     await match[1](view, ...path.match(match[0]).slice(1));
   } catch (e) {
     console.error(e);
-    view.innerHTML = `<div class="alert bad">${esc(e.message)}</div>`;
+    if (seq === renderSeq) view.innerHTML = `<div class="alert bad">${esc(e.message)}</div>`;
   }
-  window.scrollTo(0, 0);
+  clearTimeout(busy);
+  if (seq !== renderSeq) return;   // a newer page took over while this one was loading
+  view.classList.remove('busy');
+  autoFilters(view);
+  if (samePage) {
+    window.scrollTo(0, y);
+    const el = keep && $(`[name="${keep.name}"]`, view);
+    if (el) {
+      el.focus();
+      // Letters typed while the list was loading are still in the old box: carry them over and filter again.
+      if ('value' in el && keep.el.value !== el.value && el.tagName === 'INPUT') {
+        el.value = keep.el.value;
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+      }
+      try { el.setSelectionRange(el.value.length, el.value.length); } catch {}
+    }
+  } else window.scrollTo(0, 0);
+}
+
+// Editable list rows (suppliers, cost types…): each row saves on its own and stays where it is, so the
+// other rows keep what you typed. Unsaved rows are marked, "Save all" saves them together, and unsaved
+// text survives the page being redrawn by another save on the same screen.
+const rowDrafts = {};
+function editableRows(table, { url, rowHtml, values, onSaved }) {
+  const drafts = (rowDrafts[table.id] ||= {});
+  const all = $(`[data-saveall="${table.id}"]`);
+  const sync = () => { if (all) all.hidden = !$$('tr.dirty', table).length; };
+  const read = (tr) => Object.fromEntries($$('input, select', tr).map((el) => [el.name, el.type === 'checkbox' ? el.checked : el.value]));
+  const bind = (tr) => {
+    const key = tr.dataset.id || 'new';
+    if (drafts[key]) {
+      for (const [k, val] of Object.entries(drafts[key])) { const el = $(`[name="${k}"]`, tr); if (el) el[el.type === 'checkbox' ? 'checked' : 'value'] = val; }
+      tr.classList.add('dirty');
+    }
+    $$('input, select', tr).forEach((el) => el.addEventListener('input', () => { tr.classList.add('dirty'); drafts[tr.dataset.id || 'new'] = read(tr); sync(); }));
+    $('[data-saverow]', tr).onclick = async (e) => { e.preventDefault(); if (await save(tr)) toast(t('saved')); };
+  };
+  const save = async (tr) => {
+    const d = values(tr);
+    if (!String(d.name || '').trim()) { toast(t('err_missing_fields'), true); $('[name=name]', tr)?.focus(); return false; }
+    const id = tr.dataset.id;
+    try {
+      const r = await api(url + (id ? '/' + id : ''), { method: id ? 'PATCH' : 'POST', body: d });
+      delete drafts[id || 'new'];
+      tr.classList.remove('dirty');
+      if (!id) {                       // the new row becomes a saved row; a fresh empty row is added below it
+        tr.dataset.id = r.id;
+        $('[name=name]', tr).placeholder = '';
+        tr.insertAdjacentHTML('afterend', rowHtml({}));
+        bind(tr.nextElementSibling);
+      }
+      tr.classList.add('saved');
+      setTimeout(() => tr.classList.remove('saved'), 1200);
+      sync();
+      onSaved?.(r);
+      return true;
+    } catch (err) { toast(err.message, true); return false; }
+  };
+  $$('tr[data-id]', table).forEach(bind);
+  if (all) all.onclick = async () => {
+    let n = 0;
+    for (const tr of $$('tr.dirty', table)) { if (!(await save(tr))) return; n++; }
+    if (n) toast(t('saved'));
+  };
+  sync();
+}
+
+// Filter bars (form#qf) apply as you choose or type: no Search button needed.
+function autoFilters(view) {
+  const f = $('#qf', view);
+  if (!f) return;
+  $$('select', f).forEach((el) => el.addEventListener('change', () => f.requestSubmit()));
+  const q = f.q;
+  if (q) q.addEventListener('input', () => { clearTimeout(autoFilters.tm); autoFilters.tm = setTimeout(() => f.requestSubmit(), 350); });
 }
 
 async function renderAuth(app) {
@@ -243,14 +363,14 @@ async function viewDashboard(v) {
     <div class="card">
       <h2>${esc(t('stock_watch'))}</h2>
       ${d.watch.length ? `<div class="table-wrap"><table>
-        <tr><th>${esc(t('product'))}</th><th class="num">${esc(t('on_hand'))}</th><th class="num">${esc(t('incoming'))}</th><th>${esc(t('eta'))}</th><th class="num">${esc(t('sold_30'))}</th><th>${esc(t('status'))}</th>${owner() ? '<th></th>' : ''}</tr>
+        <tr><th>${esc(t('product'))}</th><th class="num">${esc(t('on_hand'))}</th><th class="num">${esc(t('incoming'))}</th><th class="hide-sm">${esc(t('eta'))}</th><th class="num hide-sm">${esc(t('sold_30'))}</th><th>${esc(t('status'))}</th>${owner() ? '<th class="hide-sm"></th>' : ''}</tr>
         ${d.watch.map((w) => `<tr class="link" data-href="#/products/${w.product_id}">
           <td>${esc(pname(w))}<div class="hint">${esc(w.sku)} ${esc(w.option || '')}</div></td>
           <td class="num">${w.stock}</td><td class="num">${w.incoming || '–'}</td>
-          <td class="small">${w.next_eta ? esc(etaText(w.next_eta)) : '–'}</td>
-          <td class="num">${w.sold_30}</td>
+          <td class="small hide-sm">${w.next_eta ? esc(etaText(w.next_eta)) : '–'}</td>
+          <td class="num hide-sm">${w.sold_30}</td>
           <td>${forecastTag(w)}</td>
-          ${owner() ? `<td><a class="btn sm" href="#/purchases/new?variant=${w.id}" onclick="event.stopPropagation()">${esc(t('reorder'))}</a></td>` : ''}
+          ${owner() ? `<td class="hide-sm"><a class="btn sm" href="#/purchases/new?variant=${w.id}" onclick="event.stopPropagation()">${esc(t('reorder'))}</a></td>` : ''}
         </tr>`).join('')}</table></div>` : `<p class="muted">${esc(t('stock_all_good'))}</p>`}
     </div>
     <div class="grid2">
@@ -329,9 +449,9 @@ function lineEditor({ lines, getTier, onChange }) {
         <td>${esc(pname(l.v.product))} <span class="hint">${esc(l.v.option || '')} · ${esc(l.v.sku)}</span>
           <div class="hint ${l.qty > l.v.stock + (l.had || 0) ? 'bad' : ''}">${esc(t('in_stock'))}: ${l.v.stock}${l.had ? ` (+${l.had} ${esc(t('on_this_order'))})` : ''}${l.v.incoming ? ` · ${esc(t('incoming'))} ${l.v.incoming}${l.v.next_eta ? ' (' + esc(l.v.next_eta) + ')' : ''}` : ''}</div>
           ${tier === 'wholesale' && l.qty < S.settings.wholesale_min_qty ? `<div class="hint warn">${esc(t('below_wholesale_min').replace('{n}', S.settings.wholesale_min_qty))}</div>` : ''}</td>
-        <td class="num"><input type="number" min="1" step="1" inputmode="numeric" value="${l.qty}" data-i="${i}" data-k="qty" style="width:70px"></td>
-        <td class="num"><input type="number" min="0" step="0.01" inputmode="decimal" value="${l.price}" data-i="${i}" data-k="price" style="width:90px"${can('order_price') ? '' : ' readonly title="' + esc(t('perm_order_price')) + '"'}></td>
-        <td class="num">${money(l.qty * l.price)}</td>
+        <td class="num" data-label="${esc(t('qty'))}"><input type="number" min="1" step="1" inputmode="numeric" value="${l.qty}" data-i="${i}" data-k="qty" style="width:70px" aria-label="${esc(t('qty'))}"></td>
+        <td class="num" data-label="${esc(t('price'))}"><input type="number" min="0" step="0.01" inputmode="decimal" value="${l.price}" data-i="${i}" data-k="price" style="width:90px" aria-label="${esc(t('price'))}"${can('order_price') ? '' : ' readonly title="' + esc(t('perm_order_price')) + '"'}></td>
+        <td class="num" data-label="${esc(t('line_total'))}">${money(l.qty * l.price)}</td>
         <td><button type="button" class="btn ghost sm" data-del="${i}" aria-label="${esc(t('remove'))}">✕</button></td></tr>`).join('')
       : `<tr><td class="muted">${esc(t('no_items_yet'))}</td></tr>`;
     $$('#lines input').forEach((inp) => (inp.onchange = () => {
@@ -550,7 +670,7 @@ function customerMessage(o) {
     ...lines,
     o.discount ? `បញ្ចុះតម្លៃ: -${moneyText(o.discount)}` : null,
     `សេវាដឹក: ${moneyText(o.delivery_fee)}`,
-    `សរុប: ${moneyText(o.total)} (${khr(o.total)})`,
+    `សរុប: ${moneyText(o.total)} (${khr(o.total, o.khr_rate)})`,
     o.paid_amount > 0 ? `បានបង់: ${moneyText(o.paid_amount)} · នៅសល់: ${moneyText(Math.max(0, o.total - o.paid_amount))}` : null,
     o.address || o.province ? `អាសយដ្ឋាន: ${[o.address, o.province].filter(Boolean).join(', ')}` : null,
     o.tracking ? `លេខតាមដាន: ${o.courier || ''} ${o.tracking}` : null,
@@ -670,7 +790,7 @@ async function viewProducts(v) {
   <div class="stack">
     <div class="spread"><h1>${esc(t('nav_products'))} <span class="muted small">${products.length}</span></h1><div class="row"><a class="btn" href="#/pricelist">${esc(t('price_list'))}</a>${owner() ? `<a class="btn primary" href="#/products/new">+ ${esc(t('new_product'))}</a>` : ''}</div></div>
     <form id="qf" class="row"><input name="q" class="grow" style="max-width:360px" placeholder="${esc(t('search_product'))}" value="${esc(q.q || '')}">
-      <select name="cat" style="width:auto"><option value="">${esc(t('all_categories'))}</option>${catOptions(cat, (c) => c.active || String(c.id) === cat)}</select>
+      <select name="cat" style="width:auto" aria-label="${esc(t('category'))}"><option value="">${esc(t('all_categories'))}</option>${catOptions(cat, (c) => c.active || String(c.id) === cat)}</select>
       <button class="btn">${esc(t('search'))}</button></form>
     <div class="chips">${[['all', 'all'], ['low', 'low_stock'], ['incoming', 'incoming'], ['risk', 'risk_filter']].map(([k, l]) =>
       `<a class="chip ${filter === k ? 'on' : ''}" href="${href({ f: k })}">${esc(t(l))}</a>`).join('')}</div>
@@ -692,16 +812,17 @@ async function viewProducts(v) {
   $('#qf').onsubmit = (e) => { e.preventDefault(); go(href({ q: e.target.q.value, cat: e.target.cat.value })); };
 }
 
-function variantRow(x = {}, catId) {
+function variantRow(x = {}, catId, hasLots = false) {
   const s = suggest(n(x.cost), catId);
   return `<tr data-vid="${x.id || ''}">
     <td><input name="sku" value="${esc(x.sku || '')}" placeholder="${esc(t('auto'))}" style="width:120px"></td>
     <td><input name="option" value="${esc(x.option || '')}" placeholder="${esc(t('option_ph'))}" style="width:130px"></td>
     <td><input name="weight_g" type="number" min="0" step="1" value="${esc(x.weight_g ?? '')}" style="width:80px"></td>
-    <td><input name="cost" type="number" min="0" step="0.01" value="${x.cost ? r2(x.cost) : ''}" style="width:85px"></td>
-    <td><input name="retail_price" type="number" min="0" step="0.05" value="${esc(x.retail_price || '')}" style="width:85px">
-      <div class="hint">${x.cost ? `${marginTag(n(x.retail_price), n(x.cost))} ${esc(t('suggest'))} <a href="#" data-sug="${s.retail}|${s.wholesale}">${moneyText(s.retail)}</a>` : ''}</div></td>
-    <td><input name="wholesale_price" type="number" min="0" step="0.05" value="${esc(x.wholesale_price || '')}" style="width:85px">
+    <td><input name="cost" type="number" min="0" step="0.01" value="${x.cost ? r2(x.cost) : ''}" style="width:85px"${hasLots ? ` readonly title="${esc(t('cost_from_batches'))}"` : ''}>
+      ${hasLots ? `<div class="hint">${esc(t('cost_from_batches'))}</div>` : ''}</td>
+    <td><input name="retail_price" type="number" min="0" step="0.05" value="${esc((x.base_retail_price ?? x.retail_price) || '')}" style="width:85px">
+      <div class="hint">${x.cost ? `${marginTag(n(x.base_retail_price ?? x.retail_price), n(x.cost))} ${esc(t('suggest'))} <a href="#" data-sug="${s.retail}|${s.wholesale}">${moneyText(s.retail)}</a>` : ''}</div></td>
+    <td><input name="wholesale_price" type="number" min="0" step="0.05" value="${esc((x.base_wholesale_price ?? x.wholesale_price) || '')}" style="width:85px">
       <div class="hint">${x.cost ? moneyText(s.wholesale) : ''}</div></td>
     <td><input name="low_stock" type="number" min="0" step="1" value="${esc(x.low_stock ?? '')}" placeholder="${S.settings.low_stock}" style="width:65px"></td>
     <td><input name="active" type="checkbox" ${x.active === 0 ? '' : 'checked'}></td>
@@ -719,8 +840,8 @@ async function viewProduct(v, id) {
   const infoView = `<div class="card"><div class="row" style="align-items:flex-start">${photo(p.photo_key, 'thumb lg')}
     <div class="grow"><p><b>${esc(p.name_km)}</b>${p.name_en ? `<br><span class="muted">${esc(p.name_en)}</span>` : ''}</p>
     <p class="small">${esc(catLabel(p.category_id))}</p>${p.notes ? `<p class="small">${esc(p.notes)}</p>` : ''}</div></div>
-    <div class="table-wrap"><table><tr><th>SKU</th><th>${esc(t('option'))}</th><th class="num">${esc(t('price'))}</th><th class="num">${esc(t('wholesale'))}</th></tr>
-    ${p.variants.filter((x) => x.active).map((x) => `<tr><td class="num">${esc(x.sku)}</td><td>${esc(x.option || '')}</td><td class="num">${money(x.retail_price)}<div class="hint">${khr(x.retail_price)}</div></td><td class="num">${money(x.wholesale_price)}</td></tr>`).join('')}</table></div></div>`;
+    <div class="table-wrap"><table><tr><th class="hide-sm">SKU</th><th>${esc(t('option'))}</th><th class="num">${esc(t('price'))}</th><th class="num">${esc(t('wholesale'))}</th></tr>
+    ${p.variants.filter((x) => x.active).map((x) => `<tr><td class="num hide-sm">${esc(x.sku)}</td><td>${esc(x.option || '')}<div class="hint show-sm">${esc(x.sku)}</div></td><td class="num">${money(x.retail_price)}<div class="hint">${khr(x.retail_price)}</div></td><td class="num">${money(x.wholesale_price)}</td></tr>`).join('')}</table></div></div>`;
 
   const infoForm = `<form id="pf" class="card stack">
     <div class="row" style="align-items:flex-start">
@@ -735,8 +856,9 @@ async function viewProduct(v, id) {
       </div>
     </div>
     <div><h3>${esc(t('variants'))}</h3><p class="hint">${esc(t('variants_help'))}</p>
-      <div class="table-wrap"><table id="vt"><tr><th>SKU</th><th>${esc(t('option'))}</th><th>${esc(t('weight_g'))}</th><th>${esc(t('cost'))}</th><th>${esc(t('retail'))}</th><th>${esc(t('wholesale'))}</th><th>${esc(t('low_at'))}</th><th>${esc(t('active'))}</th></tr>
-      ${(p.variants.length ? p.variants : [{}]).map((x) => variantRow(x, p.category_id)).join('')}</table></div>
+      <div class="table-wrap"><table id="vt"><tr><th>SKU</th><th>${esc(t('option'))}</th><th>${esc(t('weight_g'))}</th><th>${esc(t('cost'))}</th><th>${esc(t('default_retail'))}</th><th>${esc(t('default_wholesale'))}</th><th>${esc(t('low_at'))}</th><th>${esc(t('active'))}</th></tr>
+      ${(p.variants.length ? p.variants : [{}]).map((x) => variantRow(x, p.category_id, (p.lots || []).some((l) => l.variant_id === x.id))).join('')}</table></div>
+      <p class="hint">${esc(t('default_price_help'))}</p>
       <button type="button" class="btn sm" id="addv" style="margin-top:.5rem">+ ${esc(t('add_variant'))}</button></div>
     <div class="row"><button class="btn primary">${esc(t('save'))}</button>${!isNew ? `<span class="grow"></span><button type="button" class="btn danger sm" id="archive">${esc(t('archive'))}</button>` : ''}</div>
   </form>`;
@@ -744,16 +866,16 @@ async function viewProduct(v, id) {
   const stockPanel = isNew ? '' : `
   <div class="card"><h2>${esc(t('stock_forecast'))}</h2>
     <div class="table-wrap"><table>
-      <tr><th>SKU</th><th class="num">${esc(t('on_hand'))}</th><th class="num">${esc(t('incoming'))}</th><th class="num">${esc(t('forecast'))}</th><th>${esc(t('eta'))}</th><th class="num">${esc(t('sold_30'))}</th><th>${esc(t('status'))}</th>${can('stock_adjust') ? '<th></th>' : ''}</tr>
+      <tr><th>SKU</th><th class="num">${esc(t('on_hand'))}</th><th class="num hide-sm">${esc(t('incoming'))}</th><th class="num">${esc(t('forecast'))}</th><th class="hide-sm">${esc(t('eta'))}</th><th class="num hide-sm">${esc(t('sold_30'))}</th><th>${esc(t('status'))}</th>${can('stock_adjust') ? '<th></th>' : ''}</tr>
       ${p.variants.filter((x) => x.active).map((x) => {
         const tot = Math.max(1, x.forecast);
         return `<tr><td class="num">${esc(x.sku)}<div class="hint">${esc(x.option || '')}</div></td>
-        <td class="num"><b>${x.stock}</b></td><td class="num">${x.incoming || '–'}</td><td class="num">${x.forecast}
+        <td class="num"><b>${x.stock}</b></td><td class="num hide-sm">${x.incoming || '–'}</td><td class="num">${x.forecast}
           <div class="fbar"><i class="on" style="width:${Math.max(0, x.stock) / tot * 100}%"></i><i class="in" style="width:${x.incoming / tot * 100}%"></i></div></td>
-        <td class="small">${x.next_eta ? esc(etaText(x.next_eta)) : '–'}</td>
-        <td class="num">${x.sold_30}<div class="hint">${x.daily ? x.daily + '/' + esc(t('day')) : ''}</div></td>
+        <td class="small hide-sm">${x.next_eta ? esc(etaText(x.next_eta)) : '–'}</td>
+        <td class="num hide-sm">${x.sold_30}<div class="hint">${x.daily ? x.daily + '/' + esc(t('day')) : ''}</div></td>
         <td>${forecastTag(x)}</td>
-        ${can('stock_adjust') ? `<td class="row"><button class="btn sm" data-adj="${x.id}">${esc(t('adjust'))}</button>${owner() ? `<a class="btn sm" href="#/purchases/new?variant=${x.id}">${esc(t('reorder'))}</a>` : ''}</td>` : ''}</tr>`;
+        ${can('stock_adjust') ? `<td><div class="row"><button class="btn sm" data-adj="${x.id}">${esc(t('adjust'))}</button>${owner() ? `<a class="btn sm" href="#/purchases/new?variant=${x.id}">${esc(t('reorder'))}</a>` : ''}</div></td>` : ''}</tr>`;
       }).join('')}
     </table></div>
     ${p.incoming.length ? `<h3 style="margin-top:1rem">${esc(t('incoming_batches'))}</h3><table>${p.incoming.map((i) => {
@@ -761,11 +883,12 @@ async function viewProduct(v, id) {
       return `<tr${owner() ? ` class="link" data-href="#/purchases/${i.purchase_id}"` : ''}><td class="num">${esc(i.code)}</td><td>${badge(i.status)}</td><td>${esc(vr.sku)} ${esc(vr.option || '')}</td><td class="num">+${i.qty}</td><td class="small">${i.eta ? esc(etaText(i.eta)) : esc(t('no_eta'))}</td></tr>`;
     }).join('')}</table>` : ''}
   </div>
+  ${batchesCard(p)}
   <div class="card"><h2>${esc(t('movements'))}</h2>
     ${p.moves.length ? `<div class="table-wrap"><table>${p.moves.map((m) => `<tr><td class="small muted">${esc(fmtDate(m.created_at))}</td><td class="num">${esc(m.sku)}</td><td>${esc(t('mv_' + m.type))}</td>
       <td class="num" style="color:${m.qty > 0 ? 'var(--ok)' : 'var(--bad)'}">${m.qty > 0 ? '+' : ''}${m.qty}</td>
       <td class="small">${m.ref_type === 'order' ? `<a href="#/orders/${m.ref_id}">${esc(m.note || '')}</a>` : m.ref_type === 'purchase' && owner() ? `<a href="#/purchases/${m.ref_id}">${esc(m.note || '')}</a>` : esc(m.note || '')}</td>
-      <td class="small muted">${esc(m.user_name || '')}</td></tr>`).join('')}</table></div>` : `<p class="muted">${esc(t('no_data'))}</p>`}
+      <td class="small muted hide-sm">${esc(m.user_name || '')}</td></tr>`).join('')}</table></div>` : `<p class="muted">${esc(t('no_data'))}</p>`}
   </div>`;
 
   v.innerHTML = `<div class="stack">${head}${edit ? infoForm : infoView}${stockPanel}</div>`;
@@ -775,6 +898,13 @@ async function viewProduct(v, id) {
     try { await navigator.clipboard.writeText(text); toast(t('copied_post')); } catch { prompt(t('copy_post'), text); }
   };
   $$('[data-adj]').forEach((b) => (b.onclick = () => stockDialog(p.variants.find((x) => x.id == b.dataset.adj), p)));
+  $$('[data-savelot]', v).forEach((b) => (b.onclick = async () => {
+    const box = b.closest('.pline');
+    try {
+      await api('/api/lots/' + b.dataset.savelot, { method: 'PATCH', body: { retail_price: $('[name=rp]', box).value, wholesale_price: $('[name=wp]', box).value } });
+      S.products = null; toast(t('saved')); render();
+    } catch (err) { toast(err.message, true); }
+  }));
   if (!edit) return;
 
   const f = $('#pf');
@@ -826,6 +956,25 @@ async function viewProduct(v, id) {
       render();
     } catch (err) { toast(err.message, true); }
   };
+}
+
+// Each batch of stock: where it came from, what is left, its cost (owner) and its own selling price.
+// The oldest batch with stock is the one selling now.
+function batchesCard(p) {
+  if (!p.lots?.length) return '';
+  const now = {};
+  for (const l of [...p.lots].sort((a, b) => a.id - b.id)) if (l.remaining > 0 && !now[l.variant_id]) now[l.variant_id] = l.id;
+  const sku = (vid) => p.variants.find((x) => x.id === vid) || {};
+  return `<div class="card"><h2>${esc(t('batches'))}</h2><p class="hint">${esc(t('batch_price_help'))}</p>
+    <div class="stack">${p.lots.map((l) => `<div class="pline${l.remaining ? '' : ' done'}">
+      <div class="spread"><div>${l.purchase_id && owner() ? `<a href="#/purchases/${l.purchase_id}" class="num nowrap"><b>${esc(l.purchase_code)}</b></a>` : `<b>${esc(l.purchase_code || t('stock_in'))}</b>`}
+          <span class="hint">${esc(fmtDate(l.received_at, false))} · ${esc(sku(l.variant_id).option || '')} ${esc(sku(l.variant_id).sku || '')}</span></div>
+        <div class="nowrap">${now[l.variant_id] === l.id ? `<span class="badge ok">${esc(t('selling_now'))}</span> ` : ''}${l.remaining ? `${esc(t('left'))} <b class="num">${l.remaining}</b>` : `<span class="badge">${esc(t('sold_out'))}</span>`}</div></div>
+      ${owner() ? `<div class="fields four">${numField('rp', t('retail'), l.retail_price || '', { step: '0.05', id: 'rp' + l.id })}${numField('wp', t('wholesale'), l.wholesale_price || '', { step: '0.05', id: 'wp' + l.id })}
+          <div><label>${esc(t('cost'))}</label><div class="row" style="min-height:42px">${money(l.unit_cost)} ${marginTag(l.retail_price, l.unit_cost)}</div></div>
+          <div><label>&nbsp;</label><button type="button" class="btn sm dark" data-savelot="${l.id}">${esc(t('save'))}</button></div></div>`
+        : `<div class="kv"><div><span class="hint">${esc(t('retail'))}</span><b>${money(l.retail_price)}</b></div><div><span class="hint">${esc(t('wholesale'))}</span><b>${money(l.wholesale_price)}</b></div></div>`}
+    </div>`).join('')}</div></div>`;
 }
 
 // Khmer caption for a Facebook / TikTok / Khmer24 post: name, each variant's price in $ and ៛, availability, contact.
@@ -913,10 +1062,10 @@ async function viewPurchases(v) {
     <div class="chips"><a class="chip ${tab === 'open' ? 'on' : ''}" href="#/purchases?tab=open">${esc(t('on_the_way'))}</a><a class="chip ${tab === 'all' ? 'on' : ''}" href="#/purchases?tab=all">${esc(t('all'))}</a></div>
     <div class="card" style="padding:0">
       ${shown.length ? `<div class="table-wrap"><table>
-        <tr><th>${esc(t('purchase'))}</th><th>${esc(t('status'))}</th><th>${esc(t('eta'))}</th><th class="num">${esc(t('units'))}</th><th class="num">${esc(t('goods_cny'))}</th></tr>
-        ${shown.map((p) => `<tr class="link" data-href="#/purchases/${p.id}"><td><b class="num">${esc(p.code)}</b><div class="hint">${esc(p.supplier_name || '')} ${esc(p.forwarder || '')}</div></td>
+        <tr><th>${esc(t('purchase'))}</th><th>${esc(t('status'))}</th><th>${esc(t('eta'))}</th><th class="num">${esc(t('units'))}</th><th class="num">${esc(t('batch_total'))}</th></tr>
+        ${shown.map((p) => `<tr class="link" data-href="#/purchases/${p.id}"><td><b class="num">${esc(p.code)}</b> ${esc(pname({ name_km: p.product_name_km, name_en: p.product_name_en }))}<div class="hint">${esc(p.supplier_name || '')} ${esc(p.forwarder || '')}</div></td>
           <td>${badge(p.status)}</td><td class="small">${p.status === 'received' ? esc(fmtDate(p.received_at, false)) : p.eta ? esc(etaText(p.eta)) : esc(t('no_eta'))}</td>
-          <td class="num">${p.units || 0}</td><td class="num">¥${n(p.goods_cny).toFixed(2)}</td></tr>`).join('')}
+          <td class="num">${p.units || 0}</td><td class="num">${money(n(p.goods_usd) + n(p.costs_usd))}</td></tr>`).join('')}
       </table></div>` : `<p class="muted" style="padding:1rem">${esc(t('no_purchases'))}</p>`}
     </div>
     <div class="card"><h2>${esc(t('incoming_by_item'))}</h2>
@@ -931,92 +1080,137 @@ async function viewPurchases(v) {
   bindRowLinks(v);
 }
 
+// One batch = one product (one line per option). From the invoice: items, total box grams, total $.
+// Per-item weight, price and landed cost are worked out as you type.
 async function viewPurchaseForm(v, id) {
   await loadProducts(true);
+  S.costTypes = await api('/api/cost-types');
   const isNew = !id;
   const q = query();
-  const p = isNew
-    ? { status: 'ordered', cny_rate: S.settings.cny_rate, agent_fee_pct: S.settings.agent_fee_pct, alloc: 'weight', ordered_at: todayYMD(), items: [] }
-    : await api('/api/purchases/' + id);
-  let lines = p.items.map((i) => ({ variant_id: i.variant_id, qty: i.qty, unit_cny: i.unit_cny, weight_g: i.weight_g }));
-  // "Reorder" from a product or SKU: start with those items at the last China price.
-  if (isNew) {
-    const pre = q.variant ? allVariants().filter((x) => x.id == q.variant)
-      : q.product ? allVariants().filter((x) => x.product.id == q.product) : [];
-    lines = pre.map((x) => ({ variant_id: x.id, qty: Number(q.qty) || Math.max(1, Math.ceil(x.daily * 30) || 1), unit_cny: x.last_cny || '', weight_g: x.weight_g }));
-    if (pre[0]?.product.supplier_id) p.supplier_id = pre[0].product.supplier_id;
-  }
+  const p = isNew ? { status: 'ordered', ordered_at: todayYMD(), items: [], costs: [] } : await api('/api/purchases/' + id);
   const vById = (vid) => allVariants().find((x) => x.id == vid);
-  const numF = (k, label, step = '0.01') => field(k, label, p[k] ?? '', `type="number" step="${step}" min="0" inputmode="decimal"`);
+  const fromVariant = (x, qty = '') => ({ variant_id: x.id, qty,
+    total_usd: qty && x.last_unit_usd ? r2(x.last_unit_usd * qty) : '', total_g: qty && x.weight_g ? Math.round(x.weight_g * qty) : '' });
+  let lines = p.items.map((i) => ({ variant_id: i.variant_id, qty: i.qty, total_usd: i.total_usd, total_g: i.total_g }));
+  let productId = p.items[0]?.product_id || null;
+  const costs = [];                 // new batch only; a saved batch's costs are kept on its page
+  if (isNew) {
+    // "Reorder" from a product or SKU: start with its options at the last price per item.
+    const pre = q.variant ? allVariants().filter((x) => x.id == q.variant)
+      : q.product ? allVariants().filter((x) => x.product.id == q.product && x.active) : [];
+    if (pre.length) {
+      productId = pre[0].product.id;
+      lines = pre.map((x) => fromVariant(x, Number(q.qty) || Math.max(1, Math.ceil(x.daily * 30) || 1)));
+      if (pre[0].product.supplier_id) p.supplier_id = pre[0].product.supplier_id;
+    }
+  }
+  const savedCosts = total((p.costs || []).map((c) => n(c.amount)));
   v.innerHTML = `
-  <form id="pf" class="stack" autocomplete="off">
-    <h1>${isNew ? esc(t('new_purchase')) : esc(t('edit')) + ' ' + esc(p.code)}</h1>
-    <div class="card"><h2>${esc(t('batch_info'))}</h2>
+  <form id="pf" class="stack" autocomplete="off" novalidate>
+    <div class="spread"><h1>${isNew ? esc(t('new_purchase')) : esc(t('edit')) + ' ' + esc(p.code)}</h1>
+      <a class="btn ghost" href="${isNew ? '#/purchases' : '#/purchases/' + id}">${esc(t('cancel'))}</a></div>
+    <div class="card"><h2>1. ${esc(t('pick_product'))}</h2>
+      <div id="prod"></div>
+      <p class="hint">${esc(t('batch_one_product_hint'))} ${esc(t('purchase_new_product_hint'))} <a href="#/products/new">${esc(t('new_product'))}</a></p>
+    </div>
+    <div class="card"><h2>2. ${esc(t('items'))}</h2>
+      <div id="lines" class="stack"></div>
+    </div>
+    <div class="card"><h2>3. ${esc(t('batch_costs'))}</h2>
+      ${isNew ? `<div id="costs" class="stack"></div><button type="button" class="btn sm" id="addcost" style="margin-top:.5rem">+ ${esc(t('add_cost'))}</button>
+        <p class="hint">${esc(t('batch_costs_help'))}</p>`
+        : `<p class="small">${esc(t('costs_total'))}: <b>${money(savedCosts)}</b></p><p class="hint">${esc(t('costs_on_batch_page'))}</p>`}
+      <div class="totals" id="tot" style="margin-top:.75rem"></div>
+    </div>
+    <div class="card"><h2>4. ${esc(t('batch_info'))}</h2>
       <div class="fields">
-        <div><label>${esc(t('supplier'))}</label><div class="row"><select name="supplier_id" class="grow"><option value="">–</option>${S.suppliers.map((s) => opt(s.id, s.name, p.supplier_id)).join('')}</select><button type="button" class="btn sm" id="addsup">+</button></div></div>
+        <div><label>${esc(t('supplier'))}</label><div class="row"><select name="supplier_id" class="grow"><option value="">–</option>${S.suppliers.map((s) => opt(s.id, s.name, p.supplier_id)).join('')}</select><button type="button" class="btn sm" id="addsup" aria-label="${esc(t('new_supplier'))}">+</button></div></div>
         <div><label>${esc(t('status'))}</label><select name="status">${PURCHASE_FLOW.slice(0, 3).map((s) => opt(s, t('st_' + s), p.status)).join('')}</select></div>
         ${field('ordered_at', t('ordered_at'), p.ordered_at, 'type="date"')}
         ${field('eta', t('eta_full'), p.eta, 'type="date"')}
         ${field('forwarder', t('forwarder'), p.forwarder)}
         ${field('tracking', t('tracking'), p.tracking)}
+        <div class="wide">${field('notes', t('note'), p.notes)}</div>
       </div></div>
-    <div class="card" id="costs"><h2>${esc(t('costs'))}</h2>
-      <div class="fields">
-        ${numF('cny_rate', t('cny_rate'), '0.0001')}
-        ${numF('agent_fee_pct', t('agent_fee_pct'))}
-        ${numF('domestic_ship_cny', t('domestic_ship_cny'))}
-        ${numF('freight_usd', t('freight_usd'))}
-        ${numF('other_fees_usd', t('other_fees_usd'))}
-        <div><label>${esc(t('alloc'))}</label><select name="alloc">${opt('weight', t('alloc_weight'), p.alloc)}${opt('value', t('alloc_value'), p.alloc)}</select></div>
-      </div>
-      <p class="hint">${esc(t('costs_help'))}</p></div>
-    <div class="card"><h2>${esc(t('items'))}</h2>
-      <div class="search"><input id="ps" placeholder="${esc(t('search_product'))}"><div class="results" id="pr" hidden></div></div>
-      <p class="hint">${esc(t('purchase_new_product_hint'))} <a href="#/products/new">${esc(t('new_product'))}</a></p>
-      <div class="table-wrap"><table id="lines"></table></div>
-      <div class="totals" id="tot"></div>
-    </div>
-    <div class="card">${field('notes', t('note'), p.notes)}</div>
     <div class="row"><button class="btn primary" id="save">${esc(t('save'))}</button><a class="btn ghost" href="${isNew ? '#/purchases' : '#/purchases/' + id}">${esc(t('cancel'))}</a></div>
   </form>`;
   const f = $('#pf');
-  const header = () => formData(f);
-  function draw() {
-    const h = header();
-    const calc = computeLanded(h, lines);
-    $('#lines').innerHTML = lines.length ? `<tr><th>${esc(t('product'))}</th><th class="num">${esc(t('qty'))}</th><th class="num">${esc(t('unit_cny'))}</th><th class="num">${esc(t('weight_g'))}</th><th class="num">${esc(t('landed_unit'))}</th><th class="num">${esc(t('suggest'))}</th><th></th></tr>` +
-      lines.map((l, i) => {
-        const vr = vById(l.variant_id) || { product: {} };
-        const s = suggest(calc[i].unit, vr.product.category_id);
-        return `<tr><td>${esc(pname(vr.product))}<div class="hint">${esc(vr.sku)} ${esc(vr.option || '')} · ${esc(t('on_hand'))} ${vr.stock ?? ''} · ${esc(t('sold_30'))} ${vr.sold_30 ?? ''}</div></td>
-          <td class="num"><input data-i="${i}" data-k="qty" type="number" min="1" step="1" value="${esc(l.qty)}" style="width:75px"></td>
-          <td class="num"><input data-i="${i}" data-k="unit_cny" type="number" min="0" step="0.01" value="${esc(l.unit_cny)}" style="width:80px"></td>
-          <td class="num"><input data-i="${i}" data-k="weight_g" type="number" min="0" step="1" value="${esc(l.weight_g)}" style="width:75px"></td>
-          <td class="num"><b>${money(calc[i].unit)}</b><div class="hint">${esc(t('was'))} ${money(vr.cost)}</div></td>
-          <td class="num small">${money(s.retail)}<div class="hint">${esc(t('wholesale'))} ${money(s.wholesale)}</div></td>
-          <td><button type="button" class="btn ghost sm" data-del="${i}">✕</button></td></tr>`;
-      }).join('') : `<tr><td class="muted">${esc(t('no_items_yet'))}</td></tr>`;
-    const goods = lines.reduce((s, l) => s + n(l.qty) * n(l.unit_cny), 0);
-    const total = calc.reduce((s, c) => s + c.total, 0);
-    const kg = lines.reduce((s, l) => s + n(l.qty) * n(l.weight_g), 0) / 1000;
-    $('#tot').innerHTML = `<div><span>${esc(t('goods_cny'))}</span><span class="num">¥${goods.toFixed(2)}</span></div>
-      <div><span>${esc(t('weight_total'))}</span><span class="num">${kg.toFixed(2)} kg</span></div>
-      <div class="big"><span>${esc(t('landed_total'))}</span>${money(total)}</div>`;
-    $$('#lines input').forEach((inp) => (inp.onchange = () => { lines[inp.dataset.i][inp.dataset.k] = inp.value; draw(); }));
-    $$('#lines [data-del]').forEach((b) => (b.onclick = () => { lines.splice(b.dataset.del, 1); draw(); }));
+
+  function drawProduct() {
+    const pv = allVariants().find((x) => x.product.id == productId);
+    $('#prod').innerHTML = pv
+      ? `<div class="row">${photo(pv.product.photo_key)}<b class="grow">${esc(pname(pv.product))}</b>${isNew || !p.items.length ? `<button type="button" class="btn sm" id="chg">${esc(t('change'))}</button>` : ''}</div>`
+      : `<div class="search"><input id="ps" placeholder="${esc(t('search_product'))}" aria-label="${esc(t('search_product'))}"><div class="results" id="pr" hidden></div></div>`;
+    if (pv) {
+      if ($('#chg')) $('#chg').onclick = () => { productId = null; lines = []; drawProduct(); drawLines(); $('#ps').focus(); };
+      return;
+    }
+    const ps = $('#ps'), pr = $('#pr');
+    ps.oninput = () => {
+      const seen = new Set();
+      const res = searchVariants(ps.value).filter((x) => !seen.has(x.product.id) && seen.add(x.product.id));
+      pr.hidden = !res.length;
+      pr.innerHTML = res.map((vr) => `<button type="button" data-pid="${vr.product.id}">${photo(vr.product.photo_key)}<span class="grow">${esc(pname(vr.product))}</span></button>`).join('');
+      $$('button', pr).forEach((b) => (b.onclick = () => {
+        productId = Number(b.dataset.pid);
+        lines = allVariants().filter((x) => x.product.id === productId && x.active).map((x) => fromVariant(x));
+        if (!p.supplier_id) { const sid = vById(lines[0]?.variant_id)?.product.supplier_id; if (sid) f.supplier_id.value = sid; }
+        drawProduct(); drawLines();
+        $('#lines input')?.focus();
+      }));
+    };
   }
-  $$('input, select', $('#costs')).forEach((el) => (el.oninput = draw));
-  const ps = $('#ps'), pr = $('#pr');
-  ps.oninput = () => {
-    const res = searchVariants(ps.value);
-    pr.hidden = !res.length;
-    pr.innerHTML = res.map((vr) => `<button type="button" data-id="${vr.id}">${photo(vr.product.photo_key)}<span class="grow">${esc(pname(vr.product))} <span class="hint">${esc(vr.option || '')} · ${esc(vr.sku)}</span></span><span class="hint">${vr.last_cny ? '¥' + vr.last_cny : ''}</span></button>`).join('');
-    $$('button', pr).forEach((b) => (b.onclick = () => {
-      const vr = vById(b.dataset.id);
-      if (!lines.some((l) => l.variant_id == vr.id)) lines.push({ variant_id: vr.id, qty: 1, unit_cny: vr.last_cny || '', weight_g: vr.weight_g || '' });
-      ps.value = ''; pr.hidden = true; draw();
-    }));
-  };
+
+  // Lines are drawn once; typing only updates the worked-out numbers (keeps focus and keyboard on phones).
+  function drawLines() {
+    $('#lines').innerHTML = lines.length ? lines.map((l, i) => {
+      const vr = vById(l.variant_id) || { product: {} };
+      const num = (k, label, step, ph = '') => numField(false, label, l[k], { step, id: `l${i}${k}`, attrs: `data-i="${i}" data-k="${k}" placeholder="${esc(ph)}"` });
+      return `<div class="pline">
+        <div class="spread"><div><b>${esc(vr.option || pname(vr.product))}</b> <span class="hint">${esc(vr.sku || '')} · ${esc(t('on_hand'))} ${vr.stock ?? 0} · ${esc(t('sold_30'))} ${vr.sold_30 ?? 0}</span></div>
+          ${lines.length > 1 ? `<button type="button" class="btn ghost sm" data-del="${i}" aria-label="${esc(t('remove'))}">✕</button>` : ''}</div>
+        <div class="fields three">${num('qty', t('units'), '1')}${num('total_g', t('total_g'), '1', vr.weight_g && l.qty ? Math.round(vr.weight_g * l.qty) : '')}${num('total_usd', t('total_usd'), '0.01')}</div>
+        <div class="calc small" id="calc${i}"></div></div>`;
+    }).join('') : `<p class="muted">${esc(t(productId ? 'no_items_yet' : 'pick_product_first'))}</p>`;
+    $$('#lines input').forEach((inp) => (inp.oninput = () => { lines[inp.dataset.i][inp.dataset.k] = inp.value; calc(); }));
+    $$('#lines [data-del]').forEach((b) => (b.onclick = () => { lines.splice(b.dataset.del, 1); drawLines(); }));
+    calc();
+  }
+
+  function drawCosts() {
+    if (!isNew) return;
+    $('#costs').innerHTML = costs.map((c, i) => `<div class="fields three cost-row">
+      <div><label>${esc(t('cost_type'))}</label><select data-c="${i}" data-k="cost_type_id">${costTypeOptions(c.cost_type_id)}</select></div>
+      <div><label>${esc(t('amount_usd'))}</label><input data-c="${i}" data-k="amount" type="number" min="0" step="0.01" inputmode="decimal" value="${esc(c.amount)}"></div>
+      <div><label>${esc(t('note'))}</label><div class="row"><input class="grow" data-c="${i}" data-k="note" value="${esc(c.note)}"><button type="button" class="btn ghost sm" data-cdel="${i}" aria-label="${esc(t('remove'))}">✕</button></div></div>
+    </div>`).join('');
+    $$('#costs [data-c]').forEach((el) => (el.oninput = el.onchange = () => { costs[el.dataset.c][el.dataset.k] = el.value; calc(); }));
+    $$('#costs [data-cdel]').forEach((b) => (b.onclick = () => { costs.splice(b.dataset.cdel, 1); drawCosts(); calc(); }));
+  }
+
+  function calc() {
+    const extra = isNew ? total(costs.map((c) => n(c.amount))) : savedCosts;
+    const res = computeLanded(lines, extra);
+    lines.forEach((l, i) => {
+      const el = $('#calc' + i);
+      if (!el) return;
+      const vr = vById(l.variant_id) || { product: {} };
+      const r = res[i];
+      if (!n(l.qty)) { el.innerHTML = `<span class="hint">${esc(t('enter_qty'))}</span>`; return; }
+      const sug = suggest(r.unit, vr.product.category_id);
+      el.innerHTML = `<span>${esc(t('per_item'))}: <b>${r.unit_g ? Math.round(r.unit_g * 10) / 10 + ' g' : '– g'}</b> · <b>${moneyText(r.unit_usd)}</b></span>
+        <span>${esc(t('landed_unit'))}: <b>${money(r.unit)}</b>${vr.cost ? ` <span class="hint">(${esc(t('was'))} ${moneyText(vr.cost)})</span>` : ''}</span>
+        <span>${esc(t('suggest'))}: <b>${money(sug.retail)}</b> <span class="hint">${esc(t('wholesale'))} ${moneyText(sug.wholesale)}</span></span>`;
+    });
+    const goods = total(lines.map((l) => n(l.total_usd)));
+    const kg = total(lines.map((l) => n(l.total_g))) / 1000;
+    $('#tot').innerHTML = `<div><span>${esc(t('goods_usd'))}</span>${money(goods)}</div>
+      <div><span>${esc(t('costs_total'))}</span>${money(extra)}</div>
+      <div><span>${esc(t('weight_total'))}</span><span class="num">${kg.toFixed(2)} kg</span></div>
+      <div class="big"><span>${esc(t('landed_total'))}</span>${money(goods + extra)}</div>`;
+  }
+
+  if (isNew) $('#addcost').onclick = () => { costs.push({ cost_type_id: (S.costTypes.find((c) => c.active) || {}).id || '', amount: '', note: '' }); drawCosts(); $$('#costs [data-k=amount]').pop().focus(); };
   $('#addsup').onclick = async () => {
     const name = prompt(t('supplier_name'));
     if (!name) return;
@@ -1026,64 +1220,104 @@ async function viewPurchaseForm(v, id) {
   };
   f.onsubmit = async (e) => {
     e.preventDefault();
-    if (!lines.length) return toast(t('err_no_items'), true);
-    const body = { ...header(), items: lines };
+    const items = lines.filter((l) => n(l.qty) > 0);
+    if (!items.length) return toast(t('err_no_items'), true);
+    const body = { ...formData(f), items, costs: costs.filter((c) => n(c.amount) > 0) };
     try {
       const r = isNew ? await api('/api/purchases', { method: 'POST', body }) : await api('/api/purchases/' + id, { method: 'PATCH', body });
       toast(t('saved'));
       go('#/purchases/' + (isNew ? r.id : id));
     } catch (err) { toast(err.message, true); }
   };
-  draw();
+  drawProduct();
+  drawLines();
+  drawCosts();
 }
 
 async function viewPurchase(v, id) {
-  const p = await api('/api/purchases/' + id);
+  const [p, types] = await Promise.all([api('/api/purchases/' + id), api('/api/cost-types')]);
+  S.costTypes = types;
   const open = PURCHASE_FLOW.slice(0, 3).includes(p.status);
   const idx = PURCHASE_FLOW.indexOf(p.status);
   const received = p.status === 'received';
+  const g = (x) => (x ? `${Math.round(x * 10) / 10} g` : '–');
+  const itemRows = p.items.map((i) => {
+    const sug = suggest(i.landed_unit, i.category_id);
+    const lot = i.lot;
+    return `<div class="pline"${lot ? ` data-lot="${lot.id}"` : ''}>
+      <div><a href="#/products/${i.product_id}"><b>${esc(pname(i))}</b></a> <span class="hint">${esc(i.option || '')} · ${esc(i.sku)}</span></div>
+      <div class="kv">
+        ${kv(t('units'), i.qty)}
+        ${kv(t('total_usd'), `${money(i.total_usd)} <span class="hint">${moneyText(i.unit_usd)} · ${g(i.unit_g)}</span>`)}
+        ${kv(t('batch_costs'), money(i.extra_usd))}
+        ${kv(t('landed_unit'), money(i.landed_unit))}
+        ${received ? kv(t('received_qty'), `${i.received_qty}${i.damaged_qty ? ` <span class="hint">· ${esc(t('damaged_qty'))} ${i.damaged_qty}</span>` : ''}`) : ''}
+        ${lot ? kv(t('left'), lot.remaining) : ''}
+      </div>
+      ${open ? `<div class="fields four">${numField('r' + i.id, t('received_qty'), i.qty, { step: '1' })}${numField('d' + i.id, t('damaged_qty'), 0, { step: '1' })}
+          ${numField('rp' + i.id, t('batch_price') + ' · ' + t('retail'), sug.retail, { step: '0.05' })}${numField('wp' + i.id, t('wholesale'), sug.wholesale, { step: '0.05' })}</div>`
+        : lot ? `<div class="fields four">${numField('rp', t('batch_price') + ' · ' + t('retail'), lot.retail_price, { step: '0.05', id: 'rp' + lot.id })}${numField('wp', t('wholesale'), lot.wholesale_price, { step: '0.05', id: 'wp' + lot.id })}
+          <div><label>&nbsp;</label><div class="row">${marginTag(lot.retail_price, lot.unit_cost)}<button type="button" class="btn sm dark" data-savelot="${lot.id}">${esc(t('save'))}</button></div></div></div>` : ''}
+    </div>`;
+  }).join('');
   v.innerHTML = `
   <div class="stack">
-    <div class="spread"><div><h1 class="num">${esc(p.code)} ${badge(p.status)}</h1>
-      <div class="muted small">${esc(p.supplier_name || '')} · ${esc(t('ordered_at'))} ${esc(p.ordered_at || '–')} · ${esc(p.created_by_name || '')}</div></div>
-      ${open ? `<div class="row"><a class="btn" href="#/purchases/${p.id}/edit">${esc(t('edit'))}</a></div>` : ''}</div>
+    <div class="spread"><div><h1><span class="num">${esc(p.code)}</span> ${badge(p.status)}</h1>
+      <div class="muted small">${esc(pname(p.items[0] || {}))} · ${esc(p.supplier_name || '')} · ${esc(t('ordered_at'))} ${esc(p.ordered_at || '–')} · ${esc(p.created_by_name || '')}</div></div>
+      <div class="row"><a class="btn ghost" href="#/purchases">← ${esc(t('nav_purchases'))}</a>${open ? `<a class="btn" href="#/purchases/${p.id}/edit">${esc(t('edit'))}</a>` : ''}</div></div>
     ${p.status !== 'cancelled' ? `<div class="steps">${PURCHASE_FLOW.map((s, i) => `<span class="${i < idx ? 'done' : i === idx ? 'cur' : ''}">${esc(t('st_' + s))}</span>`).join('')}</div>` : ''}
     ${open ? `<div class="card"><h2>${esc(t('pipeline_update'))}</h2>
       <form id="stf" class="row">
-        <select name="status" style="width:auto">${PURCHASE_FLOW.slice(0, 3).map((s) => opt(s, t('st_' + s), p.status)).join('')}</select>
-        <label style="margin:0">${esc(t('eta_full'))}</label><input name="eta" type="date" value="${esc(p.eta || '')}" style="width:auto">
+        <select name="status" style="width:auto" aria-label="${esc(t('status'))}">${PURCHASE_FLOW.slice(0, 3).map((s) => opt(s, t('st_' + s), p.status)).join('')}</select>
+        <label style="margin:0" for="eta-in">${esc(t('eta_full'))}</label><input id="eta-in" name="eta" type="date" value="${esc(p.eta || '')}" style="width:auto">
         <button class="btn dark">${esc(t('save'))}</button>
       </form>
       ${p.eta ? `<p class="small">${esc(etaText(p.eta))}</p>` : `<p class="hint warn">${esc(t('set_eta_hint'))}</p>`}</div>` : ''}
     <div class="card"><h2>${esc(t('items'))}</h2>
-      <form id="rf"><div class="table-wrap"><table>
-        <tr><th>${esc(t('product'))}</th><th class="num">${esc(t('qty'))}</th><th class="num">${esc(t('unit_cny'))}</th>
-          ${open ? `<th class="num">${esc(t('received_qty'))}</th><th class="num">${esc(t('damaged_qty'))}</th>` : received ? `<th class="num">${esc(t('received_qty'))}</th><th class="num">${esc(t('damaged_qty'))}</th>` : ''}
-          <th class="num">${esc(t('landed_unit'))}</th><th class="num">${esc(t('price'))}</th></tr>
-        ${p.items.map((i) => `<tr><td><a href="#/products/${i.product_id}">${esc(pname(i))}</a><div class="hint">${esc(i.sku)} ${esc(i.option || '')}</div></td>
-          <td class="num">${i.qty}</td><td class="num">¥${n(i.unit_cny).toFixed(2)}</td>
-          ${open ? `<td class="num"><input type="number" min="0" step="1" name="r${i.id}" value="${i.qty}" style="width:75px"></td><td class="num"><input type="number" min="0" step="1" name="d${i.id}" value="0" style="width:65px"></td>`
-            : received ? `<td class="num">${i.received_qty}</td><td class="num">${i.damaged_qty || 0}</td>` : ''}
-          <td class="num"><b>${money(i.landed_unit)}</b></td>
-          <td class="num">${money(i.retail_price)} ${marginTag(i.retail_price, i.landed_unit)}</td></tr>`).join('')}
-      </table></div>
+      <form id="rf"><div class="stack">${itemRows}</div>
+      <p class="hint">${esc(t('batch_price_help'))}</p>
       <div class="totals" style="margin-top:.75rem">
-        <div><span>${esc(t('goods_cny'))}</span><span class="num">¥${p.totals.goods_cny.toFixed(2)}</span></div>
-        <div><span>${esc(t('cny_rate'))}</span><span class="num">${p.cny_rate}</span></div>
-        <div><span>${esc(t('agent_fee_pct'))}</span><span class="num">${p.agent_fee_pct}%</span></div>
-        <div><span>${esc(t('domestic_ship_cny'))}</span><span class="num">¥${n(p.domestic_ship_cny).toFixed(2)}</span></div>
-        <div><span>${esc(t('freight_usd'))}</span>${money(p.freight_usd)}</div>
-        <div><span>${esc(t('other_fees_usd'))}</span>${money(p.other_fees_usd)}</div>
+        <div><span>${esc(t('goods_usd'))}</span>${money(p.totals.goods_usd)}</div>
+        <div><span>${esc(t('costs_total'))}</span>${money(p.totals.costs_usd)}</div>
         <div><span>${esc(t('weight_total'))}</span><span class="num">${p.totals.weight_kg} kg</span></div>
         <div class="big"><span>${esc(t('landed_total'))}</span>${money(p.totals.total_usd)}</div>
       </div>
       ${open ? `<div class="alert" style="margin-top:1rem">${esc(t('receive_help'))}</div>
         <div class="row" style="margin-top:.75rem"><button class="btn primary">${esc(t('receive_btn'))}</button><span class="grow"></span><button type="button" class="btn danger sm" id="cancelp">${esc(t('cancel_purchase'))}</button></div>` : ''}
       </form>
-      ${received ? `<div style="margin-top:1rem"><button class="btn" id="applyp">${esc(t('apply_suggested'))}</button><p class="hint">${esc(t('apply_suggested_help'))}</p></div>` : ''}
     </div>
+    ${p.status !== 'cancelled' ? `<div class="card"><h2>${esc(t('batch_costs'))}</h2>
+      ${p.costs.length ? `<div class="table-wrap"><table>${p.costs.map((c) => `<tr><td>${esc(costTypeName(c))}<div class="hint">${esc(c.note || '')}</div></td>
+        <td class="small muted">${esc(fmtDate(c.created_at, false))} · ${esc(c.user_name || '')}</td><td class="num">${money(c.amount)}</td>
+        <td><button type="button" class="btn ghost sm" data-delcost="${c.id}" aria-label="${esc(t('delete'))}">✕</button></td></tr>`).join('')}
+        <tr><td colspan="2"><b>${esc(t('costs_total'))}</b></td><td class="num"><b>${money(p.totals.costs_usd)}</b></td><td></td></tr></table></div>`
+        : `<p class="muted small">${esc(t('no_costs_yet'))}</p>`}
+      <form id="cf" class="fields three" style="margin-top:.75rem">
+        <div><label for="ct">${esc(t('cost_type'))} · <a href="#/cost-types">${esc(t('manage'))}</a></label><select id="ct" name="cost_type_id">${costTypeOptions()}</select></div>
+        ${numField('amount', t('amount_usd'), '', { attrs: 'required' })}
+        <div><label for="f-note">${esc(t('note'))}</label><div class="row"><input id="f-note" name="note" class="grow"><button class="btn dark">+ ${esc(t('add_cost'))}</button></div></div>
+      </form>
+      <p class="hint">${esc(t(received ? 'recost_help' : 'batch_costs_help'))}</p></div>` : ''}
     ${p.forwarder || p.tracking || p.notes ? `<div class="card small">${p.forwarder ? `<p>${esc(t('forwarder'))}: ${esc(p.forwarder)}</p>` : ''}${p.tracking ? `<p>${esc(t('tracking'))}: ${esc(p.tracking)}</p>` : ''}${p.notes ? `<p>${esc(p.notes)}</p>` : ''}</div>` : ''}
   </div>`;
+  const cf = $('#cf');
+  if (cf) {
+    cf.onsubmit = async (e) => {
+      e.preventDefault();
+      try { await api(`/api/purchases/${id}/costs`, { method: 'POST', body: formData(cf) }); S.products = null; toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
+    };
+    $$('[data-delcost]').forEach((b) => (b.onclick = async () => {
+      if (!confirm(t('confirm_delete'))) return;
+      try { await api(`/api/purchases/${id}/costs/${b.dataset.delcost}`, { method: 'DELETE' }); S.products = null; toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
+    }));
+  }
+  $$('[data-savelot]').forEach((b) => (b.onclick = async () => {
+    const box = b.closest('.pline');
+    try {
+      await api('/api/lots/' + b.dataset.savelot, { method: 'PATCH', body: { retail_price: $('[name=rp]', box).value, wholesale_price: $('[name=wp]', box).value } });
+      S.products = null; toast(t('saved')); render();
+    } catch (err) { toast(err.message, true); }
+  }));
   if (open) {
     $('#stf').onsubmit = async (e) => {
       e.preventDefault();
@@ -1093,8 +1327,8 @@ async function viewPurchase(v, id) {
       e.preventDefault();
       if (!confirm(t('confirm_receive'))) return;
       const d = formData(e.target);
-      const items = p.items.map((i) => ({ id: i.id, received_qty: d['r' + i.id], damaged_qty: d['d' + i.id] }));
-      try { await api(`/api/purchases/${id}/receive`, { method: 'POST', body: { items } }); toast(t('received_ok')); render(); } catch (err) { toast(err.message, true); }
+      const items = p.items.map((i) => ({ id: i.id, received_qty: d['r' + i.id], damaged_qty: d['d' + i.id], retail_price: d['rp' + i.id], wholesale_price: d['wp' + i.id] }));
+      try { await api(`/api/purchases/${id}/receive`, { method: 'POST', body: { items } }); S.products = null; toast(t('received_ok')); render(); } catch (err) { toast(err.message, true); }
     };
     $('#cancelp').onclick = async () => {
       if (!confirm(t('confirm_cancel_purchase'))) return;
@@ -1102,26 +1336,36 @@ async function viewPurchase(v, id) {
       render();
     };
   }
-  if (received) {
-    $('#applyp').onclick = async () => {
-      // New prices from each SKU's current average cost (after this batch), grouped by product.
-      await loadProducts(true);
-      const byProduct = {};
-      for (const i of p.items) {
-        const vr = allVariants().find((x) => x.id === i.variant_id);
-        if (!vr) continue;
-        const s = suggest(vr.cost, vr.product.category_id);
-        (byProduct[vr.product.id] ||= []).push({ id: vr.id, retail_price: s.retail, wholesale_price: s.wholesale, _old: vr.retail_price, _name: `${pname(vr.product)} ${vr.option || ''}` });
-      }
-      const list = Object.values(byProduct).flat();
-      const msg = list.map((x) => `• ${x._name}: ${moneyText(x._old)} → ${moneyText(x.retail_price)}`).join('\n');
-      if (!confirm(`${t('apply_suggested')}?\n\n${msg}`)) return;
-      for (const [pid, vs] of Object.entries(byProduct))
-        await api('/api/products/' + pid, { method: 'PATCH', body: { variants: vs.map(({ _old, _name, ...x }) => x) } });
-      toast(t('saved'));
-      render();
-    };
-  }
+}
+
+// ---------- batch cost types (owner): the list used when logging costs on a batch ----------
+const ctRow = (c) => `<tr data-id="${c.id || ''}">
+  <td><input name="name" value="${esc(c.name || '')}" placeholder="${c.id ? '' : '+ ' + esc(t('new_cost_type'))}" aria-label="${esc(t('name_km'))}"></td>
+  <td><input name="name_en" value="${esc(c.name_en || '')}" aria-label="${esc(t('name_en'))}" placeholder="${esc(t('name_en'))}"></td>
+  <td class="num">${c.id ? c.used : ''} ${c.id && !c.active ? `<span class="badge">${esc(t('archived'))}</span>` : ''}</td>
+  <td><div class="row nowrap"><button class="btn sm" data-saverow>${esc(t('save'))}</button>
+    ${c.id ? `<button class="btn sm" data-arch="${c.active ? 0 : 1}">${esc(t(c.active ? 'archive' : 'restore'))}</button>${c.used ? '' : `<button class="btn sm danger" data-del>${esc(t('delete'))}</button>`}` : ''}</div></td></tr>`;
+
+async function viewCostTypes(v) {
+  if (!owner()) throw new Error(t('err_owner_only'));
+  S.costTypes = await api('/api/cost-types');
+  v.innerHTML = `<div class="stack">
+    <div class="spread"><h1>${esc(t('cost_types'))}</h1><a class="btn ghost" href="#/settings">← ${esc(t('nav_settings'))}</a></div>
+    <p class="hint">${esc(t('cost_types_help'))}</p>
+    <div class="card" style="padding:0"><div class="table-wrap"><table id="ctt" class="rows">
+      <tr><th>${esc(t('name_km'))}</th><th>${esc(t('name_en'))}</th><th class="num">${esc(t('used'))}</th><th></th></tr>
+      ${[...S.costTypes, {}].map(ctRow).join('')}
+    </table></div></div>
+    <div><button type="button" class="btn primary" data-saveall="ctt" hidden>${esc(t('save_all'))}</button></div></div>`;
+  editableRows($('#ctt'), { url: '/api/cost-types', rowHtml: ctRow, values: (tr) => ({ name: $('[name=name]', tr).value, name_en: $('[name=name_en]', tr).value }) });
+  const send = async (tr, method, body) => {
+    const cid = tr.dataset.id;
+    try { await api('/api/cost-types' + (cid ? '/' + cid : ''), { method, body }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
+  };
+  $$('#ctt tr[data-id]').forEach((tr) => {
+    if ($('[data-arch]', tr)) $('[data-arch]', tr).onclick = (e) => send(tr, 'PATCH', { active: e.target.dataset.arch === '1' });
+    if ($('[data-del]', tr)) $('[data-del]', tr).onclick = () => confirm(t('confirm_delete')) && send(tr, 'DELETE');
+  });
 }
 
 // ---------- customers ----------
@@ -1269,6 +1513,10 @@ async function viewCategories(v) {
 }
 
 // ---------- settings ----------
+const supRow = (x) => `<tr data-id="${x.id || ''}"><td><input name="name" value="${esc(x.name || '')}" placeholder="${x.id ? '' : '+ ' + esc(t('new_supplier'))}" aria-label="${esc(t('name'))}"></td>
+  <td><input name="platform" list="plats" value="${esc(x.platform || '')}" aria-label="${esc(t('platform'))}" placeholder="${esc(t('platform'))}"></td><td><input name="url" value="${esc(x.url || '')}" aria-label="${esc(t('link'))}" placeholder="${esc(t('link'))}"></td>
+  <td><input name="contact" value="${esc(x.contact || '')}" aria-label="${esc(t('contact'))}" placeholder="${esc(t('contact'))}"></td><td><button class="btn sm" data-saverow>${esc(t('save'))}</button></td></tr>`;
+
 async function viewSettings(v) {
   const pw = `<form id="pwf" class="card"><h2>${esc(t('change_password'))}</h2><div class="fields">
     ${field('current', t('current_password'), '', 'type="password" required autocomplete="current-password"')}
@@ -1278,11 +1526,11 @@ async function viewSettings(v) {
     v.innerHTML = `<div class="stack"><h1>${esc(t('nav_settings'))}</h1>${pw}</div>`;
     return bindPw();
   }
-  const [users, tg] = await Promise.all([api('/api/users'), api('/api/telegram/status')]);
+  const [users, tg, costTypes] = await Promise.all([api('/api/users'), api('/api/telegram/status'), api('/api/cost-types')]);
   S.cats = await api('/api/categories');
   S.suppliers = await api('/api/suppliers');
   const s = S.settings;
-  const nf = (k, step = '0.01') => field(k, t('set_' + k), s[k], `type="number" step="${step}" min="0" inputmode="decimal"`);
+  const nf = (k, step = '0.01') => numField(k, t('set_' + k), s[k], { step });
   v.innerHTML = `<div class="stack">
     <h1>${esc(t('nav_settings'))}</h1>
     <form id="sf" class="card"><h2>${esc(t('shop_settings'))}</h2><div class="fields">
@@ -1291,7 +1539,7 @@ async function viewSettings(v) {
       ${field('shop_messenger', t('set_shop_messenger'), s.shop_messenger, 'placeholder="https://m.me/…"')}${field('shop_telegram', t('set_shop_telegram'), s.shop_telegram, 'placeholder="https://t.me/…"')}
       <div class="wide"><label class="row" style="color:var(--ink);font-size:.95rem"><input type="checkbox" name="catalog_enabled" ${s.catalog_enabled === '1' ? 'checked' : ''}> ${esc(t('set_catalog_enabled'))}
         ${s.catalog_enabled === '1' ? `<a href="/shop" target="_blank" rel="noopener">/shop ↗</a>` : ''}</label></div>
-      ${nf('cny_rate', '0.0001')}${nf('khr_rate', '1')}${nf('agent_fee_pct')}${nf('retail_margin_pct')}${nf('wholesale_markup')}${nf('wholesale_min_qty', '1')}${nf('min_margin_pct')}${nf('low_stock', '1')}${nf('lead_time_days', '1')}
+      ${nf('khr_rate', '1')}${nf('retail_margin_pct')}${nf('wholesale_markup')}${nf('wholesale_min_qty', '1')}${nf('min_margin_pct')}${nf('low_stock', '1')}${nf('lead_time_days', '1')}
     </div><p class="hint">${esc(t('settings_help'))}</p><button class="btn dark" style="margin-top:.5rem">${esc(t('save'))}</button></form>
 
     <div class="card" id="tg"><h2>${esc(t('telegram'))}</h2>
@@ -1305,18 +1553,20 @@ async function viewSettings(v) {
     <div class="card"><div class="spread"><h2>${esc(t('categories'))}</h2><a class="btn sm dark" href="#/categories">${esc(t('manage'))}</a></div>
       <p class="hint">${esc(t('categories_help'))}</p>
       <p class="small">${catOrdered().filter((c) => !c.parent_id).map((c) => esc(catName(c))).join(' · ') || esc(t('categories_empty'))}</p></div>
+    <div class="card"><div class="spread"><h2>${esc(t('cost_types'))}</h2><a class="btn sm dark" href="#/cost-types">${esc(t('manage'))}</a></div>
+      <p class="hint">${esc(t('cost_types_help'))}</p>
+      <p class="small">${costTypes.filter((c) => c.active).map((c) => esc(getLang() === 'en' && c.name_en ? c.name_en : c.name)).join(' · ')}</p></div>
 
     <div class="card"><h2>${esc(t('suppliers'))}</h2>
-      <div class="table-wrap"><table id="supt"><tr><th>${esc(t('name'))}</th><th>${esc(t('platform'))}</th><th>${esc(t('link'))}</th><th>${esc(t('contact'))}</th><th></th></tr>
-      ${[...S.suppliers, {}].map((x) => `<tr data-id="${x.id || ''}"><td><input name="name" value="${esc(x.name || '')}" placeholder="${x.id ? '' : '+ ' + esc(t('new_supplier'))}"></td>
-        <td><input name="platform" list="plats" value="${esc(x.platform || '')}"></td><td><input name="url" value="${esc(x.url || '')}"></td>
-        <td><input name="contact" value="${esc(x.contact || '')}"></td><td><button class="btn sm" data-savesup>${esc(t('save'))}</button></td></tr>`).join('')}
-      </table><datalist id="plats"><option value="1688"><option value="Pinduoduo"><option value="Taobao"><option value="Agent"><option value="Local"></datalist></div></div>
+      <div class="table-wrap"><table id="supt" class="rows"><tr><th>${esc(t('name'))}</th><th>${esc(t('platform'))}</th><th>${esc(t('link'))}</th><th>${esc(t('contact'))}</th><th></th></tr>
+      ${[...S.suppliers, {}].map(supRow).join('')}
+      </table>
+      <button type="button" class="btn primary sm" data-saveall="supt" hidden style="margin-top:.6rem">${esc(t('save_all'))}</button><datalist id="plats"><option value="1688"><option value="Pinduoduo"><option value="Taobao"><option value="Agent"><option value="Local"></datalist></div></div>
 
     <div class="card"><h2>${esc(t('users'))}</h2><p class="hint">${esc(t('users_help'))}</p>
       <table>${users.map((u) => `<tr><td>${esc(u.name)}<div class="hint">${esc(u.username)}</div></td><td>${esc(t('role_' + u.role))}</td>
         <td>${u.active ? `<span class="badge ok">${esc(t('active'))}</span>` : `<span class="badge">${esc(t('disabled'))}</span>`}</td>
-        <td class="row">${u.id !== S.me.id ? `<button class="btn sm" data-toggle="${u.id}" data-active="${u.active}">${esc(t(u.active ? 'disable' : 'enable'))}</button><button class="btn sm" data-reset="${u.id}">${esc(t('reset_password'))}</button>${u.role === 'staff' ? `<button class="btn sm" data-perms="${u.id}">${esc(t('permissions'))}</button>` : ''}` : ''}</td></tr>
+        <td><div class="row">${u.id !== S.me.id ? `<button class="btn sm" data-toggle="${u.id}" data-active="${u.active}">${esc(t(u.active ? 'disable' : 'enable'))}</button><button class="btn sm" data-reset="${u.id}">${esc(t('reset_password'))}</button>${u.role === 'staff' ? `<button class="btn sm" data-perms="${u.id}">${esc(t('permissions'))}</button>` : ''}` : ''}</div></td></tr>
         ${u.role === 'staff' ? `<tr><td colspan="4" class="hint" style="border-top:0;padding-top:0">${esc(t('can_do'))}: ${u.perms.length ? u.perms.map((k) => esc(t('perm_' + k))).join(' · ') : esc(t('perm_none'))}</td></tr>` : ''}`).join('')}</table>
       <form id="uf" class="fields" style="margin-top:1rem">
         ${field('name', t('name'), '', 'required')}${field('username', t('username'), '', 'required autocapitalize="none"')}
@@ -1334,11 +1584,7 @@ async function viewSettings(v) {
     try { S.settings = await api('/api/settings', { method: 'PUT', body: d }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
   };
   const rowData = (tr) => Object.fromEntries($$('input', tr).map((i) => [i.name, i.value]));
-  $$('[data-savesup]').forEach((b) => (b.onclick = async () => {
-    const tr = b.closest('tr'), d = rowData(tr);
-    if (!d.name) return;
-    try { await api('/api/suppliers' + (tr.dataset.id ? '/' + tr.dataset.id : ''), { method: tr.dataset.id ? 'PATCH' : 'POST', body: d }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
-  }));
+  editableRows($('#supt'), { url: '/api/suppliers', rowHtml: supRow, values: rowData, onSaved: async () => { S.suppliers = await api('/api/suppliers'); } });
   $$('[data-toggle]').forEach((b) => (b.onclick = async () => {
     await api('/api/users/' + b.dataset.toggle, { method: 'PATCH', body: { active: b.dataset.active !== '1' } });
     render();
@@ -1496,7 +1742,8 @@ async function moneyExpenses(mv, q) {
       ${field('amount', t('amount_usd'), e.amount ?? '', 'type="number" step="0.01" min="0.01" required inputmode="decimal"')}
       <div><label>${esc(t('paid_from'))}</label><select name="method">${opt('aba', t('pay_aba'), e.method)}${opt('cash', t('pay_cash'), e.method)}</select></div>
       <div class="wide">${field('note', t('note'), e.note)}</div>
-      <div><label>${esc(t('receipt_photo'))}</label><input type="file" name="photo" accept="image/*"></div>
+      <div><label>${esc(t('receipt_photo'))}</label><div class="row"><label class="btn sm" style="margin:0">📷 ${esc(t('choose_photo'))}<input type="file" name="photo" accept="image/*" hidden
+        onchange="this.closest('.row').querySelector('.fname').textContent = this.files[0]?.name || ''"></label><span class="fname hint"></span></div></div>
     </div>
     <div class="row"><button class="btn primary">${esc(t('save'))}</button>${e.id ? `<a class="btn ghost" href="#/money?tab=expenses&month=${month}">${esc(t('cancel'))}</a><span class="grow"></span><button type="button" class="btn danger sm" id="del">${esc(t('delete'))}</button>` : ''}</div>
   </form>`;
@@ -1592,12 +1839,11 @@ async function moneyStock(mv) {
     <div class="card"><h2>${esc(t('reorder_now'))}</h2>
       <p class="hint">${esc(t('reorder_help').replace('{n}', r.lead_time))} <a href="#/settings">${esc(t('nav_settings'))}</a></p>
       ${r.reorder.length ? `<div class="table-wrap"><table>
-        <tr><th>${esc(t('product'))}</th><th class="num">${esc(t('on_hand'))}</th><th class="num">${esc(t('per_day'))}</th><th class="num">${esc(t('days_left_col'))}</th><th class="num">${esc(t('incoming'))}</th><th class="num">${esc(t('suggest_qty'))}</th><th></th></tr>
+        <tr><th>${esc(t('product'))}</th><th class="num">${esc(t('on_hand'))}</th><th class="num hide-sm">${esc(t('per_day'))}</th><th class="num">${esc(t('days_left_col'))}</th><th class="num hide-sm">${esc(t('incoming'))}</th><th class="num">${esc(t('suggest_qty'))}</th></tr>
         ${r.reorder.map((x) => `<tr><td><a href="#/products/${x.product_id}">${esc(pname(x))}</a><div class="hint">${esc(x.sku)} ${esc(x.option || '')}</div></td>
-          <td class="num">${x.stock}</td><td class="num">${x.daily}</td><td class="num"><b>${x.days_left}</b></td>
-          <td class="num">${x.incoming || '–'}${x.next_eta ? `<div class="hint">${esc(x.next_eta)}</div>` : ''}</td>
-          <td class="num"><b>${x.suggest_qty}</b></td>
-          <td><a class="btn sm" href="#/purchases/new?variant=${x.id}&qty=${x.suggest_qty}">${esc(t('reorder'))}</a></td></tr>`).join('')}</table></div>`
+          <td class="num">${x.stock}</td><td class="num hide-sm">${x.daily}</td><td class="num"><b>${x.days_left}</b></td>
+          <td class="num hide-sm">${x.incoming || '–'}${x.next_eta ? `<div class="hint">${esc(x.next_eta)}</div>` : ''}</td>
+          <td class="num"><a class="btn sm nowrap" href="#/purchases/new?variant=${x.id}&qty=${x.suggest_qty}">${esc(t('reorder'))} <b class="num">${x.suggest_qty}</b></a></td></tr>`).join('')}</table></div>`
         : `<p class="muted">${esc(t('reorder_none'))}</p>`}
     </div>
     <div class="grid">${r.buckets.map((b) => `<div class="card stat"><div class="label">${esc(t('idle_over').replace('{n}', b.days))}</div><div class="value">${money(b.value)}</div><div class="sub">${b.skus} SKU</div></div>`).join('')}</div>
@@ -1699,7 +1945,7 @@ async function viewInvoice(v, id) {
         ${o.discount ? `<div><span>${esc(T('discount'))}</span>${money(-o.discount)}</div>` : ''}
         ${o.delivery_fee ? `<div><span>${esc(T('doc_delivery'))}</span>${money(o.delivery_fee)}</div>` : ''}
         <div class="big"><span>${esc(T('total'))}</span>${money(o.total)}</div>
-        <div class="small"><span></span><span>${khr(o.total)}</span></div>
+        <div class="small"><span></span><span>${khr(o.total, o.khr_rate)}</span></div>
         <div><span>${esc(T('paid'))}</span>${money(o.paid_amount)}</div>
         ${balance > 0.005 ? `<div><b>${esc(T('balance_due'))}</b><b>${money(balance)}</b></div>` : ''}
       </div>
@@ -1727,7 +1973,7 @@ async function viewLabels(v) {
         <div class="lbl-phone num">${esc(o.phone || '')}</div>
         <div class="lbl-addr">${esc([o.address, o.province].filter(Boolean).join(', '))}</div>
         <div class="spread lbl-foot"><span class="num">${esc(o.code)} · ${o.units || 0} ${esc(T('pcs'))}${o.courier ? ' · ' + esc(o.courier) : ''}</span>
-          <span class="lbl-cod">${due <= 0.005 ? esc(T('label_paid')) : `${o.payment_method === 'cod' ? 'COD' : esc(T('balance_due'))} ${moneyText(due)}<small> ${khr(due)}</small>`}</span></div>
+          <span class="lbl-cod">${due <= 0.005 ? esc(T('label_paid')) : `${o.payment_method === 'cod' ? 'COD' : esc(T('balance_due'))} ${moneyText(due)}<small> ${khr(due, o.khr_rate)}</small>`}</span></div>
       </label>`;
     }).join('')}</div>` : `<p class="muted">${esc(t('no_orders'))}</p>`}
   </div>`;
@@ -1753,6 +1999,7 @@ const ROUTES = [
   [/^\/customers\/(\d+)$/, viewCustomer],
   [/^\/settings$/, viewSettings],
   [/^\/categories$/, viewCategories],
+  [/^\/cost-types$/, viewCostTypes],
   [/^\/money$/, viewMoney],
   [/^\/pricelist$/, viewPriceList],
   [/^\/orders\/(\d+)\/invoice$/, viewInvoice],
