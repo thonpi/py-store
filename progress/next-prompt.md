@@ -70,7 +70,7 @@ Resume PY Store (folder: P Work/PY-Store).
 
 - **Deployed 2026-12-13 (version 0f1e4dc5):** app in the PY Store brand (green header, bag logo); PYS-40 (delivery options per product,
   "/" choices, Send order form → shop Telegram via the bot, several shop phones, footer at bottom, 1688 link off the form,
-  sticky shop header, no overscroll gap). Live shop phone set. Website orders go to the alerts chat until the owner adds delivery options (Settings → Delivery options),
-  ticks them on products, picks the website orders chat (Settings → Telegram → "Use for website orders").
+  sticky shop header, no overscroll gap). Live shop phone set. Website orders go to the alerts chat until an orders chat is picked. Owner to do: add delivery options (Settings → Delivery options),
+  tick them on products, pick the website orders chat (Settings → Telegram → "Use for website orders").
 
 Stopped: 2026-12-13 (+07), after deploying PYS-40.
