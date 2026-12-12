@@ -1046,6 +1046,10 @@
     {
       "date": "2026-12-13",
       "text": "PYS-40: shop header sticky (slim one-row on phones, icon buttons), search bar/gallery stick under it, no overscroll gap. Tests 8 / 263 / 148."
+    },
+    {
+      "date": "2026-12-13",
+      "text": "PYS-40 fix: delivery options screen refused every new row (row editor required a name field). Deployed f1253aa7. Tests 8 / 263 / 151."
     }
   ]
 }

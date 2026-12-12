@@ -3,7 +3,7 @@ Resume PY Store (folder: P Work/PY-Store).
 **Read first:** `PY-Store/CLAUDE.md` (now has UI rules from the owner), then `node backlog/board.mjs`.
 
 ## Where things stand
-- **Live:** https://store.pydigital.dev, last deployed 2026-12-13 (version 0f1e4dc5).
+- **Live:** https://store.pydigital.dev, last deployed 2026-12-13 (version f1253aa7; delivery screen save fix).
   - D1 `py-store` and R2 `py-store-photos`, both APAC
   - migrations 0001–0010 applied (0010 on 2026-12-13 after backup `app/backups/py-store-2026-12-13-pre0010.sql`; 0009 after backup `app/backups/py-store-2026-12-12-pre0009.sql`; 0008 after `py-store-2026-12-11-pre0008.sql`) (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
   - owner account created

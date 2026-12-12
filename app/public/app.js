@@ -252,7 +252,8 @@ async function render() {
 // other rows keep what you typed. Unsaved rows are marked, "Save all" saves them together, and unsaved
 // text survives the page being redrawn by another save on the same screen.
 const rowDrafts = {};
-function editableRows(table, { url, rowHtml, values, onSaved }) {
+// required: the field a row cannot be saved without (null when every field is optional, e.g. delivery options).
+function editableRows(table, { url, rowHtml, values, onSaved, required = 'name' }) {
   const drafts = (rowDrafts[table.id] ||= {});
   const all = $(`[data-saveall="${table.id}"]`);
   const sync = () => { if (all) all.hidden = !$$('tr.dirty', table).length; };
@@ -268,7 +269,7 @@ function editableRows(table, { url, rowHtml, values, onSaved }) {
   };
   const save = async (tr) => {
     const d = values(tr);
-    if (!String(d.name || '').trim()) { toast(t('err_missing_fields'), true); $('[name=name]', tr)?.focus(); return false; }
+    if (required && !String(d[required] || '').trim()) { toast(t('err_missing_fields'), true); $(`[name=${required}]`, tr)?.focus(); return false; }
     const id = tr.dataset.id;
     try {
       const r = await api(url + (id ? '/' + id : ''), { method: id ? 'PATCH' : 'POST', body: d });
@@ -276,7 +277,7 @@ function editableRows(table, { url, rowHtml, values, onSaved }) {
       tr.classList.remove('dirty');
       if (!id) {                       // the new row becomes a saved row; a fresh empty row is added below it
         tr.dataset.id = r.id;
-        $('[name=name]', tr).placeholder = '';
+        const first = $('[name=name]', tr); if (first) first.placeholder = '';
         tr.insertAdjacentHTML('afterend', rowHtml({}));
         bind(tr.nextElementSibling);
       }
@@ -1473,12 +1474,13 @@ async function viewDelivery(v) {
     <div><button type="button" class="btn primary" data-saveall="dlt" hidden>${esc(t('save_all'))}</button></div></div>`;
   const vals = (tr) => ({ scope: $('[name=scope]', tr).value, time_from: $('[name=time_from]', tr).value, time_to: $('[name=time_to]', tr).value,
     fee: $('[name=fee]', tr).value, note: $('[name=note]', tr).value });
-  editableRows($('#dlt'), { url: '/api/delivery-options', rowHtml: dlRow, values: vals });
-  // Times are for Phnom Penh only.
-  $$('#dlt [name=scope]').forEach((sel) => sel.addEventListener('change', () => {
-    const tr = sel.closest('tr');
-    $$('[type=time]', tr).forEach((x) => { x.disabled = sel.value === 'provinces'; if (x.disabled) x.value = ''; });
-  }));
+  editableRows($('#dlt'), { url: '/api/delivery-options', rowHtml: dlRow, values: vals, required: null });
+  // Times are for Phnom Penh only (listened on the table, so the fresh row added after a save works too).
+  $('#dlt').addEventListener('change', (e) => {
+    const sel = e.target.closest('[name=scope]');
+    if (!sel) return;
+    $$('[type=time]', sel.closest('tr')).forEach((x) => { x.disabled = sel.value === 'provinces'; if (x.disabled) x.value = ''; });
+  });
   const send = async (tr, method, body) => {
     const did = tr.dataset.id;
     try { await api('/api/delivery-options' + (did ? '/' + did : ''), { method, body }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }

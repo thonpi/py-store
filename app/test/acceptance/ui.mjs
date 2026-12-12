@@ -166,6 +166,20 @@ ok('product: show-on-shop switch ticked', await o.$eval('input[name=public]', (e
 ok('product: delivery tick boxes, no 1688 link box', (await o.$$('input[name=delivery_id]')).length >= 2 && !(await o.$('input[name=source_url]')));
 await visit(o, '#/delivery');
 ok('delivery options screen: rows with area, time, fee', (await o.$$('#dlt tr[data-id]')).length >= 3 && !!(await o.$('#dlt input[type=time]')));
+// Added on the screen itself (a delivery option has no name field).
+const dlBefore = (await o.$$('#dlt tr[data-id]:not([data-id=""])')).length;
+await o.fill('#dlt tr[data-id=""] [name=time_from]', '18:00');
+await o.fill('#dlt tr[data-id=""] [name=time_to]', '21:00');
+await o.fill('#dlt tr[data-id=""] [name=fee]', '2');
+await o.fill('#dlt tr[data-id=""] [name=note]', 'Order by day');
+await o.click('#dlt tr[data-id=""] [data-saverow]');
+await o.waitForTimeout(500);
+ok('delivery options screen: a new Phnom Penh option saves', (await o.$$('#dlt tr[data-id]:not([data-id=""])')).length === dlBefore + 1, await o.textContent('#toast'));
+await o.selectOption('#dlt tr[data-id=""] [name=scope]', 'provinces');
+ok('delivery options screen: the fresh row also turns its times off for provinces', await o.$eval('#dlt tr[data-id=""] [name=time_from]', (x) => x.disabled));
+await o.click('#dlt tr[data-id=""] [data-saverow]');
+await o.waitForTimeout(500);
+ok('delivery options screen: a new provinces option saves', (await o.$$('#dlt tr[data-id]:not([data-id=""])')).length === dlBefore + 2, await o.textContent('#toast'));
 
 // Two shop numbers ("097… / 012…"): each gets a call button.
 await o.evaluate(() => fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ shop_phone: '097 000 0001 / 012 000 002' }) }));
