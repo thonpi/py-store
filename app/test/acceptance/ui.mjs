@@ -176,6 +176,12 @@ const noOverflow = () => p.evaluate(() => document.documentElement.scrollWidth <
 ok('shop: products shown as cards', (await p.$$('.card')).length >= 3, (await p.$$('.card')).length);
 ok('shop (1280px): at least 4 cards per row', await p.$eval('#grid', (g) => getComputedStyle(g).gridTemplateColumns.split(' ').length >= 4), await p.$eval('#grid', (g) => getComputedStyle(g).gridTemplateColumns));
 ok('shop (1280px): nothing wider than the screen', await noOverflow());
+ok('shop: a tall photo still fills a square, cards line up', await p.evaluate(async () => {
+  const img = document.querySelector('.card .img img');
+  img.src = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="100" height="300"><rect width="100" height="300" fill="red"/></svg>');
+  await new Promise((r) => setTimeout(r, 200));
+  return [...document.querySelectorAll('.card .img')].every((f) => Math.abs(f.offsetWidth - f.offsetHeight) <= 1);
+}));
 ok('shop: logo and Telegram in the header', !!(await p.$('.logo svg')) && !!(await p.$('#contact a[href^="https://t.me/pystore_test"]')));
 ok('shop: incoming product shows sold out, no date', await p.evaluate(() => { const c = [...document.querySelectorAll('.card')].find((x) => x.textContent.includes('ឆ័ត្រ')); return !!c && c.classList.contains('sold') && !/\d{4}-\d{2}-\d{2}/.test(c.textContent); }));
 await p.fill('#q', 'ឆ័ត្រ');

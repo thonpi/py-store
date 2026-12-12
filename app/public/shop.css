@@ -54,8 +54,9 @@ button { font: inherit; cursor: pointer; }
 .card { background: var(--white); border: 1px solid var(--line); border-radius: var(--r); overflow: hidden; display: flex; flex-direction: column;
   text-decoration: none; color: inherit; transition: transform .15s, box-shadow .15s; }
 .card:hover { transform: translateY(-2px); box-shadow: 0 10px 24px rgba(13,59,48,.1); }
-.card .img { position: relative; aspect-ratio: 1; background: var(--cream); }
-.card .img img { width: 100%; height: 100%; object-fit: cover; }
+.card .img { position: relative; aspect-ratio: 1; background: var(--cream); overflow: hidden; }
+/* Any photo shape fills the same square, so every card in a row lines up. */
+.card .img img { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover; }
 .noimg { width: 100%; height: 100%; display: grid; place-items: center; color: var(--leaf); }
 .noimg svg { width: 40%; height: 40%; opacity: .35; }
 .pill { position: absolute; background: rgba(13,59,48,.78); color: var(--white); border-radius: 999px; font-size: .75rem; font-weight: 600; padding: .2rem .55rem; }
