@@ -34,7 +34,7 @@ async function visit(page, hash) {
 const OWNER = ['#/', '#/orders', '#/orders/new', '#/orders/1', '#/orders/1/items', '#/orders/1/invoice', '#/orders/1/invoice?lang=en',
   '#/products', '#/products/1', '#/products/new', '#/purchases', '#/purchases/new', '#/purchases/1', '#/purchases/2/edit',
   '#/customers', '#/customers/1', '#/money?tab=cod', '#/money?tab=expenses', '#/money?tab=pnl', '#/money?tab=stock',
-  '#/settings', '#/categories', '#/categories?edit=new', '#/cost-types', '#/pricelist', '#/pricelist?tier=wholesale', '#/labels'];
+  '#/settings', '#/categories', '#/categories?edit=new', '#/cost-types', '#/delivery', '#/pricelist', '#/pricelist?tier=wholesale', '#/labels'];
 const STAFF = ['#/', '#/orders', '#/orders/new', '#/orders/2', '#/products', '#/products/1', '#/customers', '#/customers/1',
   '#/settings', '#/pricelist', '#/labels', '#/money'];
 
@@ -163,6 +163,12 @@ await visit(o, '#/products/1');
 ok('product: photo manager with the cover', (await o.$$('#photos figure')).length >= 1 && !!(await o.$('#photos .cover')));
 ok('product: description is a text area with the note', (await o.$eval('textarea[name=notes]', (e) => e.value)).includes('Waterproof'));
 ok('product: show-on-shop switch ticked', await o.$eval('input[name=public]', (e) => e.checked));
+ok('product: delivery tick boxes, no 1688 link box', (await o.$$('input[name=delivery_id]')).length >= 2 && !(await o.$('input[name=source_url]')));
+await visit(o, '#/delivery');
+ok('delivery options screen: rows with area, time, fee', (await o.$$('#dlt tr[data-id]')).length >= 3 && !!(await o.$('#dlt input[type=time]')));
+
+// Two shop numbers ("097… / 012…"): each gets a call button.
+await o.evaluate(() => fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ shop_phone: '097 000 0001 / 012 000 002' }) }));
 
 // Public shop page: wide screen, then phone.
 const shopCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
@@ -186,17 +192,39 @@ ok('shop: logo and Telegram in the header', !!(await p.$('.logo svg')) && !!(awa
 ok('shop: incoming product shows sold out, no date', await p.evaluate(() => { const c = [...document.querySelectorAll('.card')].find((x) => x.textContent.includes('ឆ័ត្រ')); return !!c && c.classList.contains('sold') && !/\d{4}-\d{2}-\d{2}/.test(c.textContent); }));
 await p.fill('#q', 'ឆ័ត្រ');
 ok('shop: search filters in place and keeps the box', (await p.$$('.card')).length === 1 && await p.evaluate(() => document.activeElement?.id === 'q'));
+ok('shop: footer stays at the bottom with few products', await p.evaluate(() => Math.abs(document.querySelector('.foot').getBoundingClientRect().bottom - window.innerHeight) <= 2));
 await p.fill('#q', '');
 await p.click('.card[data-p="1"]');
 await p.waitForSelector('.info h1');
 ok('shop: product page has its own link', new URL(p.url()).searchParams.get('p') === '1', p.url());
 ok('shop: product page shows description and price', (await p.textContent('.desc')).includes('Waterproof') && /\$\d/.test(await p.textContent('.info .price')));
+ok('shop: "Black / White" shows as two choices', await p.evaluate(() => { const b = [...document.querySelectorAll('.choices button')].map((x) => x.textContent.trim()); return b.includes('Black') && b.includes('White'); }));
+await p.click('.choices button:has-text("White")');
+ok('shop: picking a choice marks it', (await p.textContent('.choices button.on')).trim() === 'White');
+ok('shop: delivery choices shown', (await p.$$('.dl')).length === 2 && (await p.textContent('.dlist')).includes('18:00–21:00'));
 await p.click('[data-q="1"]');
 ok('shop: quantity goes up', (await p.textContent('.qty output')).trim() === '2');
 await p.click('#order');
 const opened = await p.evaluate(() => window.__opened);
 const msg = opened[0] ? new URL(opened[0]).searchParams.get('text') || '' : '';
-ok('shop: order opens the shop Telegram with the order written', opened[0]?.startsWith('https://t.me/pystore_test') && msg.includes('កាបូបស្ពាយ') && msg.includes('× 2') && msg.includes('/shop?p=1'), [opened, msg]);
+ok('shop: order opens the shop Telegram with the order written', opened[0]?.startsWith('https://t.me/pystore_test') && msg.includes('កាបូបស្ពាយ') && msg.includes('White') && msg.includes('× 2') && msg.includes('/shop?p=1'), [opened, msg]);
+await p.fill('#oform [name=name]', 'Sreyneang');
+await p.fill('#oform [name=phone]', '015 444 333');
+await p.fill('#oform [name=address]', 'Toul Kork, Phnom Penh');
+await p.click('#send');
+await p.waitForTimeout(600);
+ok('shop: send order asks for a delivery first', !(await p.$('#done')));
+await p.click('.dl >> nth=0');
+ok('shop: typed details kept after picking delivery', (await p.inputValue('#oform [name=name]')) === 'Sreyneang');
+const replies = [];
+p.on('response', async (res) => { if (res.url().includes('/api/public/orders')) replies.push(`${res.status()} ${await res.text().catch(() => '')}`); });
+await p.click('#send');
+await p.waitForSelector('#done', { timeout: 5000 }).catch(() => {});
+const doneText = (await p.textContent('#done').catch(() => '')) || '';
+ok('shop: order sent, thank-you with reference', /W\d+/.test(doneText), [replies, await p.textContent('#toast')]);
+ok('shop: "order again" button after sending', !!(await p.$('#again')));
+if (await p.$('#again')) await p.click('#again');
+ok('shop: next order remembers name and phone', !!(await p.$('#oform')) && (await p.inputValue('#oform [name=name]')) === 'Sreyneang' && (await p.inputValue('#oform [name=phone]')) === '015 444 333');
 await p.click('#lang');
 ok('shop: English button text', (await p.textContent('#order')).includes('Order on Telegram'));
 await p.click('#back');
@@ -204,13 +232,27 @@ await p.waitForSelector('.card');
 ok('shop: back to all products', (await p.$$('.card')).length >= 3 && !new URL(p.url()).searchParams.get('p'));
 await p.goBack(); await p.waitForSelector('.info h1');
 ok('shop: browser back/forward works', new URL(p.url()).searchParams.get('p') === '1');
+const stuck = async () => p.evaluate(async () => {
+  window.scrollTo(0, 600); await new Promise((r) => setTimeout(r, 150));
+  const h = document.querySelector('.head').getBoundingClientRect();
+  return window.scrollY > 0 && h.top === 0 && getComputedStyle(document.documentElement).overscrollBehaviorY === 'none';
+});
+ok('shop: header stays at the top while scrolling, no overscroll gap', await stuck());
 await p.setViewportSize({ width: 390, height: 844 });
 await p.goto(B + '/shop');
 await p.waitForSelector('.card');
 ok('shop (phone): two cards per row, nothing wider than the screen', await p.$eval('#grid', (g) => getComputedStyle(g).gridTemplateColumns.split(' ').length === 2) && await noOverflow());
 await p.goto(B + '/shop?p=1');
 await p.waitForSelector('.info h1');
-ok('shop (phone): product page fits the screen', await noOverflow());
+ok('shop (phone): product page fits the screen (two phone numbers)', await noOverflow());
+ok('shop (phone): slim sticky header in one row', await stuck() && await p.$eval('.head', (h) => h.offsetHeight <= 72));
+await p.goto(B + '/shop'); await p.waitForSelector('.card');
+ok('shop (phone): search bar sticks just under the header', await p.evaluate(async () => {
+  document.querySelector('.foot').style.marginTop = '2000px'; window.scrollTo(0, 900); await new Promise((r) => setTimeout(r, 150));
+  return Math.abs(document.querySelector('#bar').getBoundingClientRect().top - document.querySelector('.head').getBoundingClientRect().bottom) <= 1;
+}));
+await p.goto(B + '/shop?p=1'); await p.waitForSelector('.info h1');
+ok('shop: a call button for each shop number', (await p.$$('.actions a[href^="tel:"]')).length === 2);
 await p.goto(B + '/shop?p=999999');
 await p.waitForTimeout(800);
 ok('shop: unknown product says it is gone', !!(await p.$('.empty')) && !!(await p.$('#back')));

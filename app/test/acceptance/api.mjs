@@ -441,6 +441,61 @@ await O.put('/api/settings', { catalog_enabled: '0' });
 r = await X.get('/api/public/products/1'); ok('catalogue off → product page off', r.status === 404, r.status);
 await O.put('/api/settings', { catalog_enabled: '1' });
 
+section = '21 Delivery options, choices split by "/", orders from the shop page';
+r = await O.post('/api/delivery-options', { scope: 'phnom_penh', time_from: '18:00', time_to: '21:00', fee: 1.5 }); const dPP = r.data.id; ok('delivery option: Phnom Penh 18:00–21:00', !!dPP, r);
+r = await O.post('/api/delivery-options', { scope: 'provinces', time_from: '09:00', time_to: '10:00', fee: 2.5, note: '2–3 ថ្ងៃ' }); const dPR = r.data.id; ok('delivery option: provinces', !!dPR, r);
+r = await O.get('/api/delivery-options'); ok('provinces keep no delivery time', r.data.find((d) => d.id === dPR).time_from === null, r.data);
+r = await O.post('/api/delivery-options', { scope: 'phnom_penh', time_from: '21:00', time_to: '18:00' }); ok('end before start refused', r.status === 400 && r.data.error === 'bad_time_range', r);
+r = await O.post('/api/delivery-options', { scope: 'phnom_penh', time_from: '18:00' }); ok('only one time refused', r.status === 400, r);
+r = await O.post('/api/delivery-options', { scope: 'moon' }); ok('unknown area refused', r.status === 400 && r.data.error === 'bad_scope', r);
+r = await O.post('/api/delivery-options', { scope: 'provinces', fee: -1 }); ok('negative fee refused', r.status === 400, r);
+r = await S.post('/api/delivery-options', { scope: 'provinces' }); ok('staff cannot add delivery options', r.status === 403, r.status);
+r = await S.get('/api/delivery-options'); ok('staff can read delivery options', r.status === 200 && r.data.length >= 2, r.status);
+const bp = (await O.get('/api/products/1')).data;
+const srcBefore = bp.source_url;
+r = await O.patch('/api/products/1', { name_km: bp.name_km, name_en: bp.name_en, category_id: bp.category_id, supplier_id: bp.supplier_id, notes: bp.notes, delivery_ids: [dPP, dPR, 999999] });
+r = await O.get('/api/products/1'); ok('delivery attached to product (unknown id ignored)', r.data.delivery_ids.sort().join() === [dPP, dPR].sort().join(), r.data.delivery_ids);
+ok('saving the form without the 1688 link keeps the link', r.data.source_url === srcBefore && !!srcBefore, [srcBefore, r.data.source_url]);
+r = await O.del('/api/delivery-options/' + dPP); ok('option in use cannot be deleted', r.status === 409 && r.data.error === 'delivery_in_use', r);
+r = await X.get('/api/public/products/1'); const pd = r.data.product;
+ok('product page lists its delivery (Phnom Penh first, no internal fields)', pd.delivery.length === 2 && pd.delivery[0].scope === 'phnom_penh' && pd.delivery[0].time_to === '21:00' && pd.delivery[0].used === undefined && pd.delivery[0].active === undefined, pd.delivery);
+await O.patch('/api/delivery-options/' + dPR, { active: false });
+r = await X.get('/api/public/products/1'); ok('archived option hidden from the shop', r.data.product.delivery.length === 1, r.data.product.delivery);
+await O.patch('/api/delivery-options/' + dPR, { active: true });
+// A variant written "Black / White": one variant, two choices.
+const v1 = bp.variants[0];
+await O.patch('/api/products/1', { variants: [{ id: v1.id, option: 'Black / White' }] });
+// Orders from the page go to the order chat (else the alerts chat), with the shop's own price.
+await O.put('/api/settings', { order_chat_id: '-100777' });
+r = await X.get('/api/public/catalog'); ok('shop says orders can be sent', r.data.shop.can_order === true, r.data.shop);
+const order = (x) => X.post('/api/public/orders', { product_id: 1, variant_id: v1.id, option: 'White', qty: 2, delivery_option_id: dPP, name: 'Chanthy', phone: '012 999 888', address: 'St 271, Phnom Penh', ...x });
+const tgW0 = tgCount();
+r = await order({ price: 0.01 }); ok('order sent', r.status === 200 && /^W\d+$/.test(r.data.ref), r);
+const m = tgCount() > tgW0 ? tgLast() : {};
+const price = (await X.get('/api/public/products/1')).data.product.variants.find((x) => x.id === v1.id).price;
+ok('to the order chat, with choice, quantity, shop price, delivery and customer', m.chat_id === '-100777' && m.text.includes('White') && m.text.includes(`2 × $${price.toFixed(2)}`)
+  && m.text.includes('18:00–21:00') && m.text.includes('Chanthy') && m.text.includes('012999888') && m.text.includes('St 271'), m);
+r = await order({ option: 'Purple', name: 'Dara', phone: '011222333' }); ok('unknown choice falls back to the variant option', r.status === 200 && tgLast().text.includes('Black / White'), tgLast().text);
+r = await order({ phone: '12' }); ok('bad phone refused', r.status === 400 && r.data.error === 'bad_phone', r);
+r = await order({ name: '' }); ok('missing name refused', r.status === 400, r);
+r = await order({ address: '' }); ok('missing address refused', r.status === 400, r);
+r = await order({ qty: 0 }); ok('quantity 0 refused', r.status === 400, r);
+r = await order({ qty: 500 }); ok('quantity 500 refused', r.status === 400, r);
+r = await order({ delivery_option_id: null }); ok('delivery must be picked when the product has some', r.status === 400 && r.data.error === 'pick_delivery', r);
+r = await order({ delivery_option_id: 999999 }); ok("another product's / unknown delivery refused", r.status === 400, r);
+r = await order({ variant_id: 999999 }); ok('unknown variant refused', r.status === 400, r);
+const tgW1 = tgCount();
+r = await order({ website: 'http://spam' }); ok('bot trap: looks fine, nothing sent', r.status === 200 && tgCount() === tgW1, r);
+await O.patch('/api/products/1', { public: false });
+r = await order({}); ok('hidden product cannot be ordered', r.status === 404, r);
+await O.patch('/api/products/1', { public: true });
+let limited = false;
+for (let i = 0; i < 4 && !limited; i++) { r = await order({ phone: '017555444' }); limited = r.status === 429; }
+ok('the same phone is limited after a few orders', limited, r);
+await O.put('/api/settings', { order_chat_id: '' });
+r = await order({ phone: '016333222', name: 'Vanna' }); ok('no order chat → the alerts chat is used', r.status === 200 && tgLast().chat_id !== '-100777', tgLast());
+// Product 1 keeps "Black / White" so the screen test sees the choices split.
+
 const failed = results.filter((x) => !x.pass);
 let last = '';
 for (const x of results) { if (x.s !== last) console.log('\n' + (last = x.s)); console.log(`  ${x.pass ? '✓' : '✗'} ${x.name}${x.pass ? '' : '  → ' + JSON.stringify(x.info).slice(0, 300)}`); }

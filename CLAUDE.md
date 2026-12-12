@@ -37,6 +37,9 @@ management app and its backlog. It is separate from PY Digital (the rest of `P W
 - Schema changes go in a **new** numbered migration (`0002_….sql`); never edit an applied one.
 
 ## UI rules (design notes from the owner)
+- **Brand in one place.** Colours are the brand block at the top of `style.css` (Leaf, Deep, Sun, Cream) and screens use
+  the role names (`--ink`, `--accent`…), never hex codes. The logo is `bagMark()` in `ui.js`, used by the app header,
+  login and the public shop. Brand guide and logo files: `sales/brand/`.
 - **Shared components first.** Build forms and figures from `app/public/ui.js` (`field`, `numField`, `opt`, `kv`, `money`…);
   every `<select>` gets the app's own picker (`picker.js`) automatically. Don't hand-write a one-off box that a shared piece covers.
 - **Boxes in one row line up.** Use `.fields` grids (label / box / hint rows are shared via subgrid); a hint under a box
@@ -67,4 +70,9 @@ npm run backup -- --local                  # export the database to backups/ (wi
   `products.public = 1`. It may show names, photos (`product_photos`, first = cover = `products.photo_key`), the description
   (`products.notes`), retail prices and **in stock / sold out only** — never stock counts, cost, suppliers, receipts, incoming
   batches or arrival dates (also not in the post text). "Order on Telegram" opens the `shop_telegram` chat with the order written.
+  An option written "Black / White" is one variant (one price, one stock) shown as separate choices (`optionParts` in `ui.js`).
+  Delivery options are the owner's list (`delivery_options`: In Phnom Penh with a time window, or To provinces), ticked per product.
+  **Send order** (`POST /api/public/orders`): the Worker re-checks product, variant, price and delivery, keeps it in `web_orders`
+  and sends it through the bot to `order_chat_id` (else the alerts chat); limited per phone (3 / 10 min) and per connection
+  (20 / hour); a hidden `website` field traps bots. It does not create an order in the app: staff call back and enter it.
   Brand files and guide: `sales/brand/` (not in git).

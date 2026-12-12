@@ -5,9 +5,15 @@
   --font: 'Inter', 'Kantumruy Pro', system-ui, sans-serif; --brand: 'Fredoka', 'Kantumruy Pro', system-ui, sans-serif;
 }
 * { box-sizing: border-box; }
-html { -webkit-text-size-adjust: 100%; }
+/* No rubber-band gap: the page does not bounce past its top or bottom, and if a browser
+   still overscrolls, the leaf colour shows above the header and the page colour below. */
+html { -webkit-text-size-adjust: 100%; overscroll-behavior-y: none;
+  background: linear-gradient(to bottom, var(--leaf) 0 50%, var(--bg) 50% 100%); }
 html:lang(km) body { font-family: 'Kantumruy Pro', 'Inter', system-ui, sans-serif; }
-body { margin: 0; font-family: var(--font); background: var(--bg); color: var(--deep); font-size: 15px; line-height: 1.5; }
+body { margin: 0; font-family: var(--font); background: var(--bg); color: var(--deep); font-size: 15px; line-height: 1.5;
+  min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; overflow-x: clip; }
+/* The footer stays at the bottom even when there are few products. */
+body > main { flex: 1 0 auto; width: 100%; }
 a { color: inherit; }
 img { display: block; max-width: 100%; }
 button { font: inherit; cursor: pointer; }
@@ -15,7 +21,9 @@ button { font: inherit; cursor: pointer; }
 .wrap { max-width: 1280px; margin: 0 auto; padding: 0 1.5rem; }
 
 /* Header */
-.head { background: var(--leaf); color: var(--white); }
+.head { position: sticky; top: 0; z-index: 20; background: var(--leaf); color: var(--white); padding-top: env(safe-area-inset-top);
+  transition: box-shadow .2s; }
+.head.lifted { box-shadow: 0 4px 14px rgba(13,59,48,.22); }
 .head .wrap { display: flex; align-items: center; gap: 1rem; padding-top: 1rem; padding-bottom: 1rem; }
 .logo { display: flex; align-items: center; gap: .8rem; text-decoration: none; min-width: 0; }
 .logo svg { width: 52px; height: 52px; flex: none; }
@@ -36,7 +44,7 @@ button { font: inherit; cursor: pointer; }
 .btn.big { padding: .9rem 1.3rem; font-size: 1.05rem; width: 100%; }
 
 /* Toolbar: search + categories */
-.bar { position: sticky; top: 0; z-index: 10; background: var(--bg); padding: 1rem 0 .75rem; }
+.bar { position: sticky; top: var(--head-h, 0px); z-index: 10; background: var(--bg); padding: 1rem 0 .75rem; }
 .bar.lifted { box-shadow: 0 6px 16px rgba(13,59,48,.08); }
 .search { position: relative; }
 .search svg { position: absolute; left: 1rem; top: 50%; transform: translateY(-50%); width: 20px; height: 20px; color: var(--muted); }
@@ -80,7 +88,7 @@ button { font: inherit; cursor: pointer; }
 /* Product page */
 .back { display: inline-flex; align-items: center; gap: .3rem; color: var(--leaf); font-weight: 600; text-decoration: none; margin: 1.25rem 0 1rem; }
 .detail { display: grid; gap: 2.5rem; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); align-items: start; padding-bottom: 4rem; }
-.gallery { position: sticky; top: 1rem; }
+.gallery { position: sticky; top: calc(var(--head-h, 0px) + 1rem); }
 .track { display: flex; overflow-x: auto; scroll-snap-type: x mandatory; border-radius: var(--r); background: var(--white); border: 1px solid var(--line); scrollbar-width: none; }
 .track::-webkit-scrollbar { display: none; }
 .track > * { flex: 0 0 100%; aspect-ratio: 1; scroll-snap-align: start; }
@@ -109,14 +117,43 @@ button { font: inherit; cursor: pointer; }
 .qty button { width: 44px; height: 44px; border: 0; background: none; font-size: 1.3rem; color: var(--leaf); }
 .qty button:disabled { color: var(--line); cursor: default; }
 .qty output { min-width: 2.5rem; text-align: center; font-weight: 700; font-family: 'Inter', sans-serif; }
-.actions { display: grid; gap: .6rem; margin-top: 1.5rem; }
+.actions { display: grid; gap: .6rem; margin-top: 1rem; }
 .tg { background: #229ED9; color: var(--white); }
 .tg:hover { background: #1C8CC2; }
 .hint { color: var(--muted); font-size: .85rem; text-align: center; margin: .1rem 0 0; }
-.perks { display: grid; gap: .5rem; margin-top: 1.5rem; padding: 1rem 1.1rem; background: var(--cream); border-radius: var(--r); font-size: .92rem; }
 .desc { margin-top: 1.5rem; border-top: 1px solid var(--line); padding-top: 1.25rem; }
 .desc h2 { font-size: 1.1rem; margin: 0 0 .5rem; }
 .desc p { white-space: pre-line; margin: 0; }
+
+/* Delivery choices */
+.dlist { display: grid; gap: .5rem; }
+.dl { display: flex; align-items: center; gap: .75rem; text-align: left; width: 100%; border: 1.5px solid var(--line); background: var(--white);
+  color: var(--deep); border-radius: 12px; padding: .7rem .9rem; }
+.dl.on { border-color: var(--leaf); background: #E8F3EF; }
+.dl .ico { font-size: 1.3rem; }
+.dl .grow { flex: 1; display: flex; flex-direction: column; }
+.dl .sub { color: var(--muted); font-size: .85rem; }
+.dl .fee { font-weight: 700; font-family: 'Inter', sans-serif; color: var(--leaf); }
+
+/* Order form */
+.oform { display: grid; gap: .7rem; margin-top: .5rem; }
+.oform label { display: grid; gap: .3rem; font-size: .9rem; font-weight: 600; }
+.oform input, .oform textarea { width: 100%; font: inherit; font-size: 16px; font-weight: 400; padding: .7rem .85rem; border: 1.5px solid var(--line);
+  border-radius: 10px; background: var(--white); color: var(--deep); resize: vertical; }
+.oform input:focus, .oform textarea:focus { outline: none; border-color: var(--leaf); box-shadow: 0 0 0 3px rgba(20,115,90,.15); }
+.oform .hp { position: absolute; left: -9999px; width: 1px; height: 1px; opacity: 0; }
+.sum { display: flex; align-items: baseline; gap: .5rem; padding: .4rem 0; border-top: 1px solid var(--line); }
+.sum span:first-child { flex: 1; font-weight: 600; }
+.sum b { font: 700 1.35rem/1.2 'Inter', sans-serif; color: var(--leaf); }
+.sum .riel { color: var(--muted); font-family: 'Inter', sans-serif; }
+.or { display: flex; align-items: center; gap: .75rem; color: var(--muted); font-size: .85rem; margin: .25rem 0; }
+.or::before, .or::after { content: ''; flex: 1; height: 1px; background: var(--line); }
+.btn.tg.alt { background: var(--white); color: #1C8CC2; border-color: #229ED9; }
+.done { margin-top: 1rem; padding: 1.1rem; border-radius: var(--r); background: #E8F3EF; border: 1.5px solid var(--leaf); }
+.done b { font-size: 1.05rem; }
+.done p { margin: .35rem 0 .75rem; }
+.done .small { font-size: .85rem; color: var(--muted); }
+.pay { color: var(--muted); font-size: .9rem; margin: 1rem 0 0; }
 
 /* Footer */
 .foot { border-top: 1px solid var(--line); padding: 1.5rem 0 2rem; color: var(--muted); font-size: .9rem; }
@@ -137,12 +174,18 @@ button { font: inherit; cursor: pointer; }
 }
 @media (max-width: 640px) {
   .wrap { padding: 0 1rem; }
-  .head .wrap { flex-wrap: wrap; gap: .75rem; padding-top: .8rem; padding-bottom: .8rem; }
-  .logo svg { width: 42px; height: 42px; }
-  .logo .n1 { font-size: 1.4rem; }
-  .logo .n2 { font-size: .9rem; }
-  .contact { order: 3; width: 100%; }
-  .contact .btn:not(.lang) { flex: 1; padding: .55rem .6rem; font-size: .9rem; }
+  /* One slim row, so the sticky header takes little of a phone screen: buttons show only their icon. */
+  .head .wrap { gap: .5rem; padding-top: .55rem; padding-bottom: .55rem; }
+  .logo { gap: .55rem; }
+  .logo svg { width: 38px; height: 38px; }
+  .logo .n1 { font-size: 1.25rem; }
+  .logo .n2 { font-size: .8rem; margin-top: .1rem; }
+  .contact { gap: .4rem; }
+  .contact .btn { width: 40px; height: 40px; padding: 0; }
+  .contact .btn .tx { display: none; }
+  .contact .btn svg { width: 20px; height: 20px; }
+  /* Every number is on the product page and in the footer; the header keeps the first. */
+  .contact .ph ~ .ph { display: none; }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
   .card .body { padding: .7rem .75rem .8rem; }
   .card .name { font-size: .92rem; }

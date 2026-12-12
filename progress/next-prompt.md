@@ -3,9 +3,9 @@ Resume PY Store (folder: P Work/PY-Store).
 **Read first:** `PY-Store/CLAUDE.md` (now has UI rules from the owner), then `node backlog/board.mjs`.
 
 ## Where things stand
-- **Live:** https://store.pydigital.dev, last deployed 2026-12-12 (version ed919f20).
+- **Live:** https://store.pydigital.dev, last deployed 2026-12-13 (version 0f1e4dc5).
   - D1 `py-store` and R2 `py-store-photos`, both APAC
-  - migrations 0001–0009 applied (0009 after backup `app/backups/py-store-2026-12-12-pre0009.sql`; 0008 after `py-store-2026-12-11-pre0008.sql`) (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
+  - migrations 0001–0010 applied (0010 on 2026-12-13 after backup `app/backups/py-store-2026-12-13-pre0010.sql`; 0009 after backup `app/backups/py-store-2026-12-12-pre0009.sql`; 0008 after `py-store-2026-12-11-pre0008.sql`) (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
   - owner account created
   - Telegram bot secret set and chat connected; 08:00 summary cron active
   - first live backup: `app/backups/py-store-2026-12-10.sql` (kept out of git)
@@ -45,7 +45,7 @@ Resume PY Store (folder: P Work/PY-Store).
   - nightly backup to R2 `_backups/` (30 kept), list + download + "back up now" in Settings
   - migration 0008 applied live: the one existing batch got a $35 opening payment
   - **Tests, all passing:** `npm test` (8 checks); `npm run test:acceptance` (206 API + 112 screen checks), including a final pre-production audit round (edge-case scenarios + phone screen sweep, owner and staff).
-- **Local dev data** in `app/.wrangler/` is test data (login owner / secret123). The live site has its own data.
+- **Local dev data** in `app/.wrangler/` is test data (login owner / ownerpass1). The live site has its own data.
 
 ## Next items, in order
 1. The user uses the live app with the new batches flow; fix what comes in. Every deploy, after asking: backup, `npm run db:migrate` if a new migration, `npm run deploy`.
@@ -68,4 +68,9 @@ Resume PY Store (folder: P Work/PY-Store).
   up to 10 photos per product, show-on-shop switch, incoming batches never public, Order on Telegram (needs `shop_telegram` in Settings; not set yet).
 - **Sales folder** `sales/` (not in git): posting plan, Khmer replies, brand/logo files.
 
-Stopped: 2026-12-12 (+07), after deploying PYS-39.
+- **Deployed 2026-12-13 (version 0f1e4dc5):** app in the PY Store brand (green header, bag logo); PYS-40 (delivery options per product,
+  "/" choices, Send order form → shop Telegram via the bot, several shop phones, footer at bottom, 1688 link off the form,
+  sticky shop header, no overscroll gap). Live shop phone set. Website orders go to the alerts chat until the owner adds delivery options (Settings → Delivery options),
+  ticks them on products, picks the website orders chat (Settings → Telegram → "Use for website orders").
+
+Stopped: 2026-12-13 (+07), after deploying PYS-40.

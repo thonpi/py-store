@@ -902,6 +902,18 @@
       "description": "",
       "subtasks": [],
       "created": "2026-12-12"
+    },
+    {
+      "key": "PYS-40",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Shop: delivery options (In Phnom Penh with time window / To provinces) per product, choices split by '/', Send order form to the shop Telegram, several shop phone numbers, footer at the bottom; 1688 link off the product form",
+      "description": "",
+      "subtasks": [],
+      "created": "2026-12-13"
     }
   ],
   "questions": [
@@ -1022,6 +1034,18 @@
     {
       "date": "2026-12-12",
       "text": "PYS-39 deployed: ed919f20 (migration 0009 applied after backup)."
+    },
+    {
+      "date": "2026-12-12",
+      "text": "PYS-39: app now uses the PY Store brand too (green header, bag logo, yellow New order button; colours defined once in style.css, logo in ui.js)."
+    },
+    {
+      "date": "2026-12-13",
+      "text": "PYS-40 built and tested (8 unit / 263 API / 145 screen). Migration 0010_delivery_options.sql not yet applied live. App brand (PYS-39 follow-up) also waiting to deploy."
+    },
+    {
+      "date": "2026-12-13",
+      "text": "PYS-40: shop header sticky (slim one-row on phones, icon buttons), search bar/gallery stick under it, no overscroll gap. Tests 8 / 263 / 148."
     }
   ]
 }

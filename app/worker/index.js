@@ -415,7 +415,7 @@ route('PATCH', '/api/users/:id', async ({ req, env, user, params }) => {
 // ----- settings, categories, suppliers -----
 route('PUT', '/api/settings', async ({ req, env }) => {
   const b = await body(req);
-  const allowed = ['shop_name', 'shop_phone', 'shop_address', 'shop_messenger', 'shop_telegram', 'catalog_enabled', 'telegram_chat_id', ...NUMERIC_SETTINGS];
+  const allowed = ['shop_name', 'shop_phone', 'shop_address', 'shop_messenger', 'shop_telegram', 'catalog_enabled', 'telegram_chat_id', 'order_chat_id', ...NUMERIC_SETTINGS];
   const stmts = [];
   for (const k of allowed) {
     if (b[k] === undefined) continue;
@@ -544,7 +544,8 @@ route('GET', '/api/products/:id', async ({ env, user, params }) => {
   const { results: lots } = await env.DB.prepare(`SELECT l.*, pu.code AS purchase_code FROM lots l LEFT JOIN purchases pu ON pu.id = l.purchase_id
     WHERE l.variant_id IN (SELECT id FROM variants WHERE product_id = ?) ORDER BY l.remaining = 0, l.id DESC LIMIT 60`).bind(id).all();
   const { results: photos } = await env.DB.prepare('SELECT id, key FROM product_photos WHERE product_id = ? ORDER BY sort, id').bind(id).all();
-  const out = { ...p, variants: variants.map((v) => withForecast(v, settings)), incoming, moves, lots, photos };
+  const { results: dl } = await env.DB.prepare('SELECT delivery_option_id AS id FROM product_delivery WHERE product_id = ?').bind(id).all();
+  const out = { ...p, variants: variants.map((v) => withForecast(v, settings)), incoming, moves, lots, photos, delivery_ids: dl.map((x) => x.id) };
   if (!owner) {
     out.variants = out.variants.map(hideCost);
     out.lots = lots.map(({ unit_cost, ...l }) => l);
@@ -593,11 +594,13 @@ route('POST', '/api/products', async ({ req, env }) => {
   const b = await body(req);
   if (!str(b.name_km)) throw new HttpError(400, 'missing_fields');
   if (!b.variants || !b.variants.length) b.variants = [{}];
-  const p = await env.DB.prepare(`INSERT INTO products (name_km, name_en, category_id, supplier_id, source_url, notes)
-    VALUES (?, ?, ?, ?, ?, ?) RETURNING id`)
-    .bind(str(b.name_km), str(b.name_en), int(b.category_id) || null, int(b.supplier_id) || null, str(b.source_url), str(b.notes)).first();
+  const p = await env.DB.prepare(`INSERT INTO products (name_km, name_en, category_id, supplier_id, source_url, notes, public)
+    VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id`)
+    .bind(str(b.name_km), str(b.name_en), int(b.category_id) || null, int(b.supplier_id) || null, str(b.source_url), str(b.notes),
+      b.public === false || b.public === 0 ? 0 : 1).first();
   try {
     await saveVariants(env, p.id, b.variants);
+    if (b.delivery_ids) await saveProductDelivery(env, p.id, b.delivery_ids);
   } catch (e) {
     await env.DB.prepare('DELETE FROM products WHERE id = ?').bind(p.id).run();
     throw e;
@@ -610,9 +613,12 @@ route('PATCH', '/api/products/:id', async ({ req, env, params }) => {
   const id = int(params.id);
   if (b.name_km !== undefined) {
     if (!str(b.name_km)) throw new HttpError(400, 'missing_fields');
-    await env.DB.prepare(`UPDATE products SET name_km = ?, name_en = ?, category_id = ?, supplier_id = ?, source_url = ?, notes = ? WHERE id = ?`)
-      .bind(str(b.name_km), str(b.name_en), int(b.category_id) || null, int(b.supplier_id) || null, str(b.source_url), str(b.notes), id).run();
+    await env.DB.prepare(`UPDATE products SET name_km = ?, name_en = ?, category_id = ?, supplier_id = ?, notes = ? WHERE id = ?`)
+      .bind(str(b.name_km), str(b.name_en), int(b.category_id) || null, int(b.supplier_id) || null, str(b.notes), id).run();
   }
+  // The supplier link is no longer on the form: it changes only when it is sent.
+  if (b.source_url !== undefined) await env.DB.prepare('UPDATE products SET source_url = ? WHERE id = ?').bind(str(b.source_url), id).run();
+  if (b.delivery_ids) await saveProductDelivery(env, id, b.delivery_ids);
   if (b.active !== undefined) await env.DB.prepare('UPDATE products SET active = ? WHERE id = ?').bind(b.active ? 1 : 0, id).run();
   if (b.public !== undefined) await env.DB.prepare('UPDATE products SET public = ? WHERE id = ?').bind(b.public === false || b.public === 0 ? 0 : 1, id).run();
   if (b.variants) await saveVariants(env, id, b.variants);
@@ -937,6 +943,49 @@ route('POST', '/api/purchases/:id/receive', async ({ req, env, params, user, ctx
     ctx.waitUntil(tgSend(env, [`📦 ${done.code} មកដល់ហើយ · ការកម្ម៉ង់ទុកមុន ${done.waiting.length} អាចវេចខ្ចប់បាន:`,
       ...done.waiting.map((o) => `• ${o.code} · ${o.customer_name || ''} ${o.phone || ''} · ${o.qty} ដុំ`)].join('\n')).catch(() => {}));
   return json(done);
+}, 'owner');
+
+// ----- delivery options (owner): In Phnom Penh (with a delivery time window) or To provinces; attached to products -----
+const DELIVERY_SCOPES = ['phnom_penh', 'provinces'];
+const hhmm = (x) => (/^([01]\d|2[0-3]):[0-5]\d$/.test(String(x || '').trim()) ? String(x).trim() : null);
+function deliveryValues(b) {
+  if (!DELIVERY_SCOPES.includes(b.scope)) throw new HttpError(400, 'bad_scope');
+  let from = null, to = null;
+  if (b.scope === 'phnom_penh' && (str(b.time_from) || str(b.time_to))) {
+    from = hhmm(b.time_from); to = hhmm(b.time_to);
+    if (!from || !to || from >= to) throw new HttpError(400, 'bad_time_range');
+  }
+  const fee = b.fee === '' || b.fee === null || b.fee === undefined ? null : r2(b.fee);
+  if (fee !== null && fee < 0) throw new HttpError(400, 'bad_amount');
+  return [b.scope, from, to, fee, str(b.note), int(b.sort) || 0, b.active === false || b.active === 0 ? 0 : 1];
+}
+async function saveProductDelivery(env, productId, ids) {
+  const want = [...new Set((ids || []).map(int).filter(Boolean))];
+  const stmts = [env.DB.prepare('DELETE FROM product_delivery WHERE product_id = ?').bind(productId)];
+  for (const d of want) stmts.push(env.DB.prepare('INSERT INTO product_delivery (product_id, delivery_option_id) SELECT ?, id FROM delivery_options WHERE id = ?').bind(productId, d));
+  await env.DB.batch(stmts);
+}
+route('GET', '/api/delivery-options', async ({ env }) => json((await env.DB.prepare(`SELECT d.*, (SELECT COUNT(*) FROM product_delivery WHERE delivery_option_id = d.id) AS used
+  FROM delivery_options d ORDER BY d.scope = 'provinces', d.sort, d.time_from, d.id`).all()).results));
+route('POST', '/api/delivery-options', async ({ req, env }) => {
+  const r = await env.DB.prepare('INSERT INTO delivery_options (scope, time_from, time_to, fee, note, sort, active) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id')
+    .bind(...deliveryValues(await body(req))).first();
+  return json({ id: r.id });
+}, 'owner');
+route('PATCH', '/api/delivery-options/:id', async ({ req, env, params }) => {
+  const id = int(params.id);
+  const cur = await env.DB.prepare('SELECT * FROM delivery_options WHERE id = ?').bind(id).first();
+  if (!cur) throw new HttpError(404, 'not_found');
+  await env.DB.prepare('UPDATE delivery_options SET scope = ?, time_from = ?, time_to = ?, fee = ?, note = ?, sort = ?, active = ? WHERE id = ?')
+    .bind(...deliveryValues({ ...cur, ...(await body(req)) }), id).run();
+  return json({ ok: true });
+}, 'owner');
+route('DELETE', '/api/delivery-options/:id', async ({ env, params }) => {
+  const id = int(params.id);
+  const u = await env.DB.prepare('SELECT COUNT(*) AS n FROM product_delivery WHERE delivery_option_id = ?').bind(id).first();
+  if (u.n) throw new HttpError(409, 'delivery_in_use', { used: u.n });
+  await env.DB.prepare('DELETE FROM delivery_options WHERE id = ?').bind(id).run();
+  return json({ ok: true });
 }, 'owner');
 
 // ----- cost types (owner): the list used on batch costs -----
@@ -1625,8 +1674,8 @@ export async function dailyDigest(env) {
 }
 
 route('GET', '/api/telegram/status', async ({ env }) => {
-  const chat = (await env.DB.prepare(`SELECT value FROM settings WHERE key = 'telegram_chat_id'`).first())?.value || '';
-  return json({ token: !!env.TELEGRAM_BOT_TOKEN, chat_id: chat });
+  const s = await getSettings(env);
+  return json({ token: !!env.TELEGRAM_BOT_TOKEN, chat_id: s.telegram_chat_id || '', order_chat_id: s.order_chat_id || '' });
 }, 'owner');
 
 // Chats that have recently messaged the bot, so the owner can pick one without hunting for an id.
@@ -1658,7 +1707,10 @@ async function catalogOn(env) {
 // What the public may know about a variant: its option, price and whether it is in stock. Never counts,
 // costs or incoming batches (those are the shop's own business).
 const publicVariant = (v) => ({ id: v.id, option: v.option, price: v.retail_price, availability: v.stock > 0 ? 'in' : 'out' });
-const publicShop = (s) => ({ name: s.shop_name, phone: s.shop_phone, messenger: s.shop_messenger, telegram: s.shop_telegram, khr_rate: s.khr_rate });
+// Website orders go to the order chat, else the alerts chat; the form shows only when one of them can receive.
+const orderChat = (s) => s.order_chat_id || s.telegram_chat_id || '';
+const publicShop = (s, env) => ({ name: s.shop_name, phone: s.shop_phone, messenger: s.shop_messenger, telegram: s.shop_telegram, khr_rate: s.khr_rate,
+  can_order: !!(env.TELEGRAM_BOT_TOKEN && orderChat(s)) });
 
 route('GET', '/api/public/catalog', async ({ env }) => {
   if (!(await catalogOn(env))) throw new HttpError(404, 'catalog_off');
@@ -1673,7 +1725,7 @@ route('GET', '/api/public/catalog', async ({ env }) => {
   for (const v of variants.map((x) => withForecast(x, s)).filter((x) => x.retail_price > 0)) (byProduct[v.product_id] ||= []).push(publicVariant(v));
   const photos = Object.fromEntries(counts.map((c) => [c.product_id, c.n]));
   return json({
-    shop: publicShop(s),
+    shop: publicShop(s, env),
     categories: cats,
     products: products.filter((p) => byProduct[p.id]).map((p) => ({ ...p, photos: photos[p.id] || 0, variants: byProduct[p.id] })),
   }, 200, { 'cache-control': 'public, max-age=60' });
@@ -1686,14 +1738,74 @@ route('GET', '/api/public/products/:id', async ({ env, params }) => {
   const s = await getSettings(env);
   const p = await env.DB.prepare('SELECT id, name_km, name_en, category_id, photo_key, notes FROM products WHERE id = ? AND active = 1 AND public = 1').bind(id).first();
   if (!p) throw new HttpError(404, 'not_found');
-  const [{ results: variants }, { results: photos }] = await Promise.all([
+  const [{ results: variants }, { results: photos }, { results: delivery }] = await Promise.all([
     env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND v.product_id = ? ORDER BY v.id').bind(id).all(),
     env.DB.prepare('SELECT key FROM product_photos WHERE product_id = ? ORDER BY sort, id').bind(id).all(),
+    env.DB.prepare(`SELECT d.id, d.scope, d.time_from, d.time_to, d.fee, d.note FROM product_delivery pd JOIN delivery_options d ON d.id = pd.delivery_option_id
+      WHERE pd.product_id = ? AND d.active = 1 ORDER BY d.scope = 'provinces', d.sort, d.time_from, d.id`).bind(id).all(),
   ]);
   const live = variants.map((x) => withForecast(x, s)).filter((x) => x.retail_price > 0).map(publicVariant);
   if (!live.length) throw new HttpError(404, 'not_found');
-  return json({ shop: publicShop(s), product: { ...p, description: p.notes || '', notes: undefined, photos: photos.map((x) => x.key), variants: live } },
+  return json({ shop: publicShop(s, env), product: { ...p, description: p.notes || '', notes: undefined, photos: photos.map((x) => x.key), variants: live, delivery } },
     200, { 'cache-control': 'public, max-age=60' });
+}, 'public');
+
+// An order sent from a product page: checked against the shop's own prices and delivery options, kept in web_orders,
+// and sent to the shop's Telegram chat for staff to call the customer back. Limited per connection and per phone.
+const DELIVERY_KM = { phnom_penh: 'ក្នុងភ្នំពេញ', provinces: 'ទៅខេត្ត' };
+const deliveryText = (d) => [DELIVERY_KM[d.scope], d.time_from && d.time_to ? `${d.time_from}–${d.time_to}` : '', d.note || '',
+  d.fee != null ? `$${Number(d.fee).toFixed(2)}` : ''].filter(Boolean).join(' · ');
+const optionParts = (o) => String(o || '').split('/').map((x) => x.trim()).filter(Boolean);
+
+route('POST', '/api/public/orders', async ({ req, env }) => {
+  if (!(await catalogOn(env))) throw new HttpError(404, 'catalog_off');
+  const b = await body(req);
+  if (str(b.website)) return json({ ok: true }); // filled by bots only
+  const s = await getSettings(env);
+  if (!env.TELEGRAM_BOT_TOKEN || !orderChat(s)) throw new HttpError(503, 'orders_off');
+  const name = str(b.name), address = str(b.address), note = str(b.note), phone = normPhone(b.phone);
+  if (!name || name.length > 80 || !address || address.length > 300 || (note && note.length > 300)) throw new HttpError(400, 'missing_fields');
+  if (!/^0\d{8,9}$/.test(phone)) throw new HttpError(400, 'bad_phone');
+  const qty = int(b.qty);
+  if (!(qty >= 1 && qty <= 99)) throw new HttpError(400, 'bad_qty');
+  const ip = req.headers.get('cf-connecting-ip') || '';
+  const recent = await env.DB.prepare(`SELECT SUM(ip = ? AND created_at > datetime('now', '-1 hour')) AS by_ip,
+    SUM(phone = ? AND created_at > datetime('now', '-10 minutes')) AS by_phone FROM web_orders WHERE created_at > datetime('now', '-1 hour')`).bind(ip, phone).first();
+  // Per connection loosely (mobile networks share addresses), per phone tightly.
+  if ((recent.by_ip || 0) >= 20 || (recent.by_phone || 0) >= 3) throw new HttpError(429, 'too_many_orders');
+
+  const p = await env.DB.prepare('SELECT id, name_km, name_en FROM products WHERE id = ? AND active = 1 AND public = 1').bind(int(b.product_id)).first();
+  if (!p) throw new HttpError(404, 'not_found');
+  const row = await env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.id = ? AND v.product_id = ? AND v.active = 1').bind(int(b.variant_id), p.id).first();
+  const v = row && withForecast(row, s);
+  if (!v || !(v.retail_price > 0)) throw new HttpError(400, 'bad_variant');
+  const parts = optionParts(v.option);
+  const option = parts.includes(str(b.option)) ? str(b.option) : v.option || null;
+  const { results: dl } = await env.DB.prepare(`SELECT d.* FROM product_delivery pd JOIN delivery_options d ON d.id = pd.delivery_option_id
+    WHERE pd.product_id = ? AND d.active = 1`).bind(p.id).all();
+  const d = dl.find((x) => x.id === int(b.delivery_option_id)) || null;
+  if (dl.length && !d) throw new HttpError(400, 'pick_delivery');
+
+  const wo = await env.DB.prepare(`INSERT INTO web_orders (product_id, variant_id, option, qty, unit_price, delivery_option_id, name, phone, address, note, ip)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`).bind(p.id, v.id, option, qty, v.retail_price, d ? d.id : null, name, phone, address, note, ip).first();
+  await env.DB.prepare(`DELETE FROM web_orders WHERE created_at < datetime('now', '-180 days')`).run();
+  const total = r2(v.retail_price * qty);
+  const rate = num(s.khr_rate) || 4000;
+  const text = [
+    `🛒 ការកម្ម៉ង់ពីហាងអនឡាញ W${wo.id}`,
+    `🛍️ ${p.name_km}${option ? ' — ' + option : ''}`,
+    `    ${qty} × $${v.retail_price.toFixed(2)} = $${total.toFixed(2)} (${(Math.round((total * rate) / 100) * 100).toLocaleString('en-US')}៛)`,
+    d ? `🚚 ${deliveryText(d)}` : null,
+    `👤 ${name}`,
+    `📞 ${phone}`,
+    `📍 ${address}`,
+    note ? `📝 ${note}` : null,
+    `🔗 ${new URL(req.url).origin}/shop?p=${p.id}`,
+  ].filter(Boolean).join('\n');
+  const r = await tgSend(env, text, orderChat(s));
+  if (!r.sent) throw new HttpError(502, 'order_not_sent');
+  await env.DB.prepare('UPDATE web_orders SET sent = 1 WHERE id = ?').bind(wo.id).run();
+  return json({ ok: true, ref: 'W' + wo.id });
 }, 'public');
 
 // Product photos only (keys "p<id>-…" of an active product shown on the shop), and only while the catalogue is on.

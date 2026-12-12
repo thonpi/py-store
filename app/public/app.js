@@ -1,6 +1,6 @@
 import { t, getLang, setLang, PROVINCES, DICT } from './i18n.js';
 import './picker.js';
-import { esc, n, r2, money, moneyText, opt, field, numField, kv } from './ui.js';
+import { esc, n, r2, money, moneyText, opt, field, numField, kv, bagMark, timeRange } from './ui.js';
 
 // ---------- state & helpers ----------
 const S = { me: null, settings: {}, cats: [], suppliers: [], products: null };
@@ -28,7 +28,8 @@ const shopName = () => S.settings.shop_name || DEFAULT_SHOP;
 const shopParts = () => shopName().split(/\s+[-–·|]\s+/);
 // Placeholder for products without a photo: the first word of the name, e.g. "PY".
 const shopInitials = () => shopParts()[0].split(' ')[0].slice(0, 3) || '?';
-const brandHtml = (name = shopParts()[0]) => { const [first, ...rest] = name.split(' '); return `<b>${esc(first)}</b> ${esc(rest.join(' '))}`; };
+// Header and login logo: the bag mark + the shop name (first word in the brand's yellow).
+const brandHtml = (name = shopParts()[0]) => { const [first, ...rest] = name.split(' '); return `${bagMark(first.slice(0, 3))}<span class="bn"><b>${esc(first)}</b> ${esc(rest.join(' '))}</span>`; };
 const photo = (key, cls = 'thumb') => (key ? `<img class="${cls}" src="/photo/${encodeURIComponent(key)}" alt="" loading="lazy">` : `<div class="${cls}">${esc(shopInitials())}</div>`);
 
 // Categories: the owner's own list, one level of sub-categories, archived ones kept for old products.
@@ -805,7 +806,7 @@ async function viewProducts(v) {
           <div class="grow"><b>${esc(pname(p))}</b> ${p.category_id ? `<span class="hint">${esc(catLabel(p.category_id))}</span>` : ''}
             ${p.public === 0 && S.settings.catalog_enabled === '1' ? `<span class="badge">${esc(t('hidden_from_shop'))}</span>` : ''}
             <div class="small muted">${p.variants.length} ${esc(t('variants_unit'))} · ${prices.length ? money(Math.min(...prices)) + (Math.max(...prices) > Math.min(...prices) ? '–' + money(Math.max(...prices)) : '') : '–'}</div>
-            <div class="small">${esc(t('on_hand'))} <b class="num">${stock}</b>${inc ? ` · <span style="color:#126B45">+${inc} ${esc(t('incoming'))}${eta ? ' · ' + esc(eta) : ''}</span>` : ''}
+            <div class="small">${esc(t('on_hand'))} <b class="num">${stock}</b>${inc ? ` · <span style="color:var(--ok-d)">+${inc} ${esc(t('incoming'))}${eta ? ' · ' + esc(eta) : ''}</span>` : ''}
               ${risk ? `<span class="badge bad">${esc(t('risk_filter'))}</span>` : low ? `<span class="badge warn">${esc(t('low_stock'))}</span>` : ''}</div>
           </div></a>`;
       }).join('') : `<p class="muted" style="padding:1rem">${esc(t(products.length ? 'no_match' : 'no_products'))}</p>`}
@@ -833,7 +834,8 @@ function variantRow(x = {}, catId, hasLots = false) {
 
 async function viewProduct(v, id) {
   const isNew = id === 'new';
-  const p = isNew ? { variants: [] } : await api('/api/products/' + id);
+  const [p, dels] = await Promise.all([isNew ? { variants: [] } : api('/api/products/' + id), api('/api/delivery-options')]);
+  S.delivery = dels;
   const edit = owner();
   const head = `<div class="spread"><h1>${isNew ? esc(t('new_product')) : esc(pname(p))}</h1>
     <div class="row">${!isNew ? `<button class="btn" id="post">${esc(t('copy_post'))}</button>${p.photo_key ? `<a class="btn" href="/photo/${encodeURIComponent(p.photo_key)}" download="${esc(p.name_en || 'product')}.jpg">${esc(t('download_photo'))}</a>` : ''}` : ''}
@@ -841,7 +843,8 @@ async function viewProduct(v, id) {
 
   const infoView = `<div class="card"><div class="row" style="align-items:flex-start">${photo(p.photo_key, 'thumb lg')}
     <div class="grow"><p><b>${esc(p.name_km)}</b>${p.name_en ? `<br><span class="muted">${esc(p.name_en)}</span>` : ''}</p>
-    <p class="small">${esc(catLabel(p.category_id))}</p>${p.notes ? `<p class="small" style="white-space:pre-line">${esc(p.notes)}</p>` : ''}</div></div>
+    <p class="small">${esc(catLabel(p.category_id))}</p>${p.notes ? `<p class="small" style="white-space:pre-line">${esc(p.notes)}</p>` : ''}
+    ${(p.delivery_ids || []).length ? `<p class="small">🚚 ${S.delivery.filter((d) => p.delivery_ids.includes(d.id) && d.active).map((d) => esc(deliveryLine(d))).join('<br>')}</p>` : ''}</div></div>
     ${(p.photos || []).length > 1 ? `<div class="phgrid view">${p.photos.map((x) => `<figure><img src="/photo/${encodeURIComponent(x.key)}" alt="" loading="lazy"></figure>`).join('')}</div>` : ''}
     <div class="table-wrap"><table><tr><th class="hide-sm">SKU</th><th>${esc(t('option'))}</th><th class="num">${esc(t('price'))}</th><th class="num">${esc(t('wholesale'))}</th></tr>
     ${p.variants.filter((x) => x.active).map((x) => `<tr><td class="num hide-sm">${esc(x.sku)}</td><td>${esc(x.option || '')}<div class="hint show-sm">${esc(x.sku)}</div></td><td class="num">${money(x.retail_price)}<div class="hint">${khr(x.retail_price)}</div></td><td class="num">${money(x.wholesale_price)}</td></tr>`).join('')}</table></div></div>`;
@@ -854,7 +857,8 @@ async function viewProduct(v, id) {
         ${field('name_en', t('name_en'), p.name_en)}
         <div><label>${esc(t('category'))} · <a href="#/categories">${esc(t('manage'))}</a></label><select name="category_id"><option value="">–</option>${catOptions(p.category_id)}</select></div>
         <div><label>${esc(t('supplier'))}</label><select name="supplier_id"><option value="">–</option>${S.suppliers.map((s) => opt(s.id, s.name, p.supplier_id)).join('')}</select></div>
-        <div class="wide"><label>${esc(t('source_url'))}</label><div class="row"><input name="source_url" class="grow" value="${esc(p.source_url || '')}" placeholder="https://detail.1688.com/...">${p.source_url ? `<a class="btn sm" target="_blank" rel="noopener" href="${esc(p.source_url)}">↗</a>` : ''}</div></div>
+        <div class="wide"><label>${esc(t('delivery'))} · <a href="#/delivery">${esc(t('manage'))}</a></label>
+          ${deliveryChecks(p.delivery_ids || [])}<p class="hint">${esc(t('delivery_help'))}</p></div>
         <div class="wide"><label for="f-notes">${esc(t('description'))}</label><textarea id="f-notes" name="notes" rows="4">${esc(p.notes || '')}</textarea>
           <p class="hint">${esc(t('description_help'))}</p></div>
         <div class="wide"><label class="row" style="color:var(--ink);font-size:.95rem"><input type="checkbox" name="public" ${p.public === 0 ? '' : 'checked'}> ${esc(t('show_on_shop'))}</label>
@@ -864,7 +868,7 @@ async function viewProduct(v, id) {
     <div><h3>${esc(t('variants'))}</h3><p class="hint">${esc(t('variants_help'))}</p>
       <div class="table-wrap"><table id="vt"><tr><th>SKU</th><th>${esc(t('option'))}</th><th>${esc(t('weight_g'))}</th><th>${esc(t('cost'))}</th><th>${esc(t('default_retail'))}</th><th>${esc(t('default_wholesale'))}</th><th>${esc(t('low_at'))}</th><th>${esc(t('active'))}</th></tr>
       ${(p.variants.length ? p.variants : [{}]).map((x) => variantRow(x, p.category_id, (p.lots || []).some((l) => l.variant_id === x.id))).join('')}</table></div>
-      <p class="hint">${esc(t('default_price_help'))}</p>
+      <p class="hint">${esc(t('default_price_help'))} ${esc(t('option_slash_help'))}</p>
       <button type="button" class="btn sm" id="addv" style="margin-top:.5rem">+ ${esc(t('add_variant'))}</button></div>
     <div class="row"><button class="btn primary">${esc(t('save'))}</button>${!isNew ? `<span class="grow"></span><button type="button" class="btn danger sm" id="archive">${esc(t('archive'))}</button>` : ''}</div>
   </form>`;
@@ -934,8 +938,8 @@ async function viewProduct(v, id) {
       return row;
     }).filter((r) => r.id || r.sku || r.option || r.retail_price || $$('#vt tr[data-vid]').length === 1);
     try {
-      const body = { name_km: d.name_km, name_en: d.name_en, category_id: d.category_id, supplier_id: d.supplier_id, source_url: d.source_url, notes: d.notes,
-        public: f.elements.public.checked, variants };
+      const body = { name_km: d.name_km, name_en: d.name_en, category_id: d.category_id, supplier_id: d.supplier_id, notes: d.notes,
+        public: f.elements.public.checked, delivery_ids: $$('[name=delivery_id]:checked', f).map((c) => Number(c.value)), variants };
       if (isNew) {
         const r = await api('/api/products', { method: 'POST', body });
         toast(t('saved'));
@@ -1041,7 +1045,8 @@ function postText(p) {
     '',
     ...live.map((x) => `▪️ ${x.option ? x.option + ' — ' : ''}${moneyText(x.retail_price)} (${khr(x.retail_price)}) ${avail(x)}`),
     '',
-    '🚚 ដឹកជញ្ជូនទូទាំងប្រទេស · ទូទាត់ពេលទទួលទំនិញ (COD)',
+    ...(S.delivery || []).filter((d) => d.active && (p.delivery_ids || []).includes(d.id)).map((d) => `🚚 ${deliveryLine(d, 'km')}`),
+    '💵 ទូទាត់ពេលទទួលទំនិញ (COD) ឬ ABA',
     s.shop_phone ? `📞 ${s.shop_phone}` : null,
     s.shop_telegram ? `💬 ${s.shop_telegram}` : null,
     s.catalog_enabled === '1' ? `🛍️ ${location.origin}/shop${p.public === 0 ? '' : '?p=' + p.id}` : null,
@@ -1433,6 +1438,57 @@ async function viewPurchase(v, id) {
   }
 }
 
+// ---------- delivery options (owner): In Phnom Penh with a time window, or To provinces; ticked per product ----------
+// "🛵 In Phnom Penh · 6–9 PM · $1.50 · note"
+function deliveryLine(d, lang = getLang()) {
+  const T = (k) => DICT[lang][k] ?? t(k);
+  return [T('scope_' + d.scope), timeRange(d.time_from, d.time_to, lang), d.note || '', d.fee != null ? moneyText(d.fee) : ''].filter(Boolean).join(' · ');
+}
+function deliveryChecks(sel) {
+  const list = (S.delivery || []).filter((d) => d.active || sel.includes(d.id));
+  if (!list.length) return `<p class="small muted">${esc(t('no_delivery_options'))} <a href="#/delivery">${esc(t('add'))}</a></p>`;
+  return `<div class="stack" style="gap:.25rem">${list.map((d) => `<label class="row" style="color:var(--ink);font-size:.95rem;margin:0">
+    <input type="checkbox" name="delivery_id" value="${d.id}" ${sel.includes(d.id) ? 'checked' : ''}> ${d.scope === 'phnom_penh' ? '🛵' : '🚚'} ${esc(deliveryLine(d))}</label>`).join('')}</div>`;
+}
+const dlRow = (d) => `<tr data-id="${d.id || ''}">
+  <td><select name="scope" aria-label="${esc(t('delivery_scope'))}">${['phnom_penh', 'provinces'].map((k) => opt(k, t('scope_' + k), d.scope || 'phnom_penh')).join('')}</select></td>
+  <td><div class="row nowrap"><input type="time" name="time_from" value="${esc(d.time_from || '')}" aria-label="${esc(t('time_from'))}" style="width:132px" ${d.scope === 'provinces' ? 'disabled' : ''}>
+    <span>–</span><input type="time" name="time_to" value="${esc(d.time_to || '')}" aria-label="${esc(t('time_to'))}" style="width:132px" ${d.scope === 'provinces' ? 'disabled' : ''}></div></td>
+  <td><input type="number" name="fee" min="0" step="0.25" value="${d.fee ?? ''}" placeholder="$" aria-label="${esc(t('dl_fee'))}" style="width:90px"></td>
+  <td><input name="note" value="${esc(d.note || '')}" placeholder="${esc(t('delivery_note_ph'))}" aria-label="${esc(t('note'))}"></td>
+  <td class="num">${d.id ? d.used : ''} ${d.id && !d.active ? `<span class="badge">${esc(t('archived'))}</span>` : ''}</td>
+  <td><div class="row nowrap"><button class="btn sm" data-saverow>${esc(t('save'))}</button>
+    ${d.id ? `<button class="btn sm" data-arch="${d.active ? 0 : 1}">${esc(t(d.active ? 'archive' : 'restore'))}</button>${d.used ? '' : `<button class="btn sm danger" data-del>${esc(t('delete'))}</button>`}` : ''}</div></td></tr>`;
+
+async function viewDelivery(v) {
+  if (!owner()) throw new Error(t('err_owner_only'));
+  S.delivery = await api('/api/delivery-options');
+  v.innerHTML = `<div class="stack">
+    <div class="spread"><h1>${esc(t('delivery_options'))}</h1><a class="btn ghost" href="#/settings">← ${esc(t('nav_settings'))}</a></div>
+    <p class="hint">${esc(t('delivery_options_help'))}</p>
+    <div class="card" style="padding:0"><div class="table-wrap"><table id="dlt" class="rows">
+      <tr><th>${esc(t('delivery_scope'))}</th><th>${esc(t('delivery_time'))}</th><th>${esc(t('dl_fee'))}</th><th>${esc(t('note'))}</th><th class="num">${esc(t('used'))}</th><th></th></tr>
+      ${[...S.delivery, {}].map(dlRow).join('')}
+    </table></div></div>
+    <div><button type="button" class="btn primary" data-saveall="dlt" hidden>${esc(t('save_all'))}</button></div></div>`;
+  const vals = (tr) => ({ scope: $('[name=scope]', tr).value, time_from: $('[name=time_from]', tr).value, time_to: $('[name=time_to]', tr).value,
+    fee: $('[name=fee]', tr).value, note: $('[name=note]', tr).value });
+  editableRows($('#dlt'), { url: '/api/delivery-options', rowHtml: dlRow, values: vals });
+  // Times are for Phnom Penh only.
+  $$('#dlt [name=scope]').forEach((sel) => sel.addEventListener('change', () => {
+    const tr = sel.closest('tr');
+    $$('[type=time]', tr).forEach((x) => { x.disabled = sel.value === 'provinces'; if (x.disabled) x.value = ''; });
+  }));
+  const send = async (tr, method, body) => {
+    const did = tr.dataset.id;
+    try { await api('/api/delivery-options' + (did ? '/' + did : ''), { method, body }); toast(t('saved')); render(); } catch (err) { toast(err.message, true); }
+  };
+  $$('#dlt tr[data-id]').forEach((tr) => {
+    if ($('[data-arch]', tr)) $('[data-arch]', tr).onclick = (e) => send(tr, 'PATCH', { active: e.target.dataset.arch === '1' });
+    if ($('[data-del]', tr)) $('[data-del]', tr).onclick = () => confirm(t('confirm_delete')) && send(tr, 'DELETE');
+  });
+}
+
 // ---------- batch cost types (owner): the list used when logging costs on a batch ----------
 const ctRow = (c) => `<tr data-id="${c.id || ''}">
   <td><input name="name" value="${esc(c.name || '')}" placeholder="${c.id ? '' : '+ ' + esc(t('new_cost_type'))}" aria-label="${esc(t('name_km'))}"></td>
@@ -1621,7 +1677,7 @@ async function viewSettings(v) {
     v.innerHTML = `<div class="stack"><h1>${esc(t('nav_settings'))}</h1>${pw}</div>`;
     return bindPw();
   }
-  const [users, tg, costTypes, backups] = await Promise.all([api('/api/users'), api('/api/telegram/status'), api('/api/cost-types'), api('/api/backups')]);
+  const [users, tg, costTypes, backups, dels] = await Promise.all([api('/api/users'), api('/api/telegram/status'), api('/api/cost-types'), api('/api/backups'), api('/api/delivery-options')]);
   S.cats = await api('/api/categories');
   S.suppliers = await api('/api/suppliers');
   const s = S.settings;
@@ -1629,7 +1685,7 @@ async function viewSettings(v) {
   v.innerHTML = `<div class="stack">
     <h1>${esc(t('nav_settings'))}</h1>
     <form id="sf" class="card"><h2>${esc(t('shop_settings'))}</h2><div class="fields">
-      ${field('shop_name', t('set_shop_name'), s.shop_name)}${field('shop_phone', t('set_shop_phone'), s.shop_phone)}
+      ${field('shop_name', t('set_shop_name'), s.shop_name)}${field('shop_phone', t('set_shop_phone'), s.shop_phone, `placeholder="${esc(t('set_shop_phone_ph'))}"`)}
       <div class="wide">${field('shop_address', t('set_shop_address'), s.shop_address)}</div>
       ${field('shop_messenger', t('set_shop_messenger'), s.shop_messenger, 'placeholder="https://m.me/…"')}${field('shop_telegram', t('set_shop_telegram'), s.shop_telegram, 'placeholder="https://t.me/…"')}<p class="hint wide">${esc(t('set_shop_telegram_help'))}</p>
       <div class="wide"><label class="row" style="color:var(--ink);font-size:.95rem"><input type="checkbox" name="catalog_enabled" ${s.catalog_enabled === '1' ? 'checked' : ''}> ${esc(t('set_catalog_enabled'))}
@@ -1639,7 +1695,8 @@ async function viewSettings(v) {
 
     <div class="card" id="tg"><h2>${esc(t('telegram'))}</h2>
       <p class="small">${tg.token ? `✅ ${esc(t('tg_token_ok'))}` : `⬜ ${esc(t('tg_token_missing'))}`}<br>
-        ${tg.chat_id ? `✅ ${esc(t('tg_chat_set'))} <span class="num">${esc(tg.chat_id)}</span>` : `⬜ ${esc(t('tg_chat_missing'))}`}</p>
+        ${tg.chat_id ? `✅ ${esc(t('tg_chat_set'))} <span class="num">${esc(tg.chat_id)}</span>` : `⬜ ${esc(t('tg_chat_missing'))}`}<br>
+        ${tg.order_chat_id ? `✅ ${esc(t('tg_orders_chat_set'))} <span class="num">${esc(tg.order_chat_id)}</span>` : `⬜ ${esc(t('tg_orders_chat_missing'))}`}</p>
       <ol class="small">${['tg_step1', 'tg_step2', 'tg_step3', 'tg_step4'].map((k) => `<li>${esc(t(k))}</li>`).join('')}</ol>
       <div class="row"><button class="btn sm" id="tgfind" ${tg.token ? '' : 'disabled'}>${esc(t('tg_find'))}</button>
         <button class="btn sm dark" id="tgtest" ${tg.token && tg.chat_id ? '' : 'disabled'}>${esc(t('tg_test'))}</button></div>
@@ -1654,6 +1711,9 @@ async function viewSettings(v) {
         <td><a class="btn sm" href="/api/backups/${encodeURIComponent(b.name)}" download>${esc(t('download'))}</a></td></tr>`).join('')}</table></div>
         ${backups.length > 7 ? `<p class="hint">+${backups.length - 7} ${esc(t('older_backups'))}</p>` : ''}`
         : `<p class="small warn">${esc(t('no_backups_yet'))}</p>`}</div>
+    <div class="card"><div class="spread"><h2>${esc(t('delivery_options'))}</h2><a class="btn sm dark" href="#/delivery">${esc(t('manage'))}</a></div>
+      <p class="hint">${esc(t('delivery_options_help'))}</p>
+      <p class="small">${dels.filter((d) => d.active).map((d) => esc(deliveryLine(d))).join('<br>') || esc(t('no_delivery_options'))}</p></div>
     <div class="card"><div class="spread"><h2>${esc(t('cost_types'))}</h2><a class="btn sm dark" href="#/cost-types">${esc(t('manage'))}</a></div>
       <p class="hint">${esc(t('cost_types_help'))}</p>
       <p class="small">${costTypes.filter((c) => c.active).map((c) => esc(getLang() === 'en' && c.name_en ? c.name_en : c.name)).join(' · ')}</p></div>
@@ -1704,9 +1764,14 @@ async function viewSettings(v) {
     try {
       const chats = await api('/api/telegram/chats');
       $('#tgchats').innerHTML = chats.length ? chats.map((c) => `<div class="row small"><span class="grow">${esc(c.title)} <span class="hint">${esc(c.type)} · ${esc(c.id)}</span></span>
-        <button class="btn sm" data-chat="${esc(c.id)}">${esc(t('tg_use'))}</button></div>`).join('') : `<p class="hint">${esc(t('tg_no_chats'))}</p>`;
+        <button class="btn sm" data-chat="${esc(c.id)}">${esc(t('tg_use'))}</button><button class="btn sm" data-ochat="${esc(c.id)}">${esc(t('tg_use_orders'))}</button></div>`).join('') : `<p class="hint">${esc(t('tg_no_chats'))}</p>`;
       $$('[data-chat]').forEach((b) => (b.onclick = async () => {
         S.settings = await api('/api/settings', { method: 'PUT', body: { telegram_chat_id: b.dataset.chat } });
+        toast(t('saved'));
+        render();
+      }));
+      $$('[data-ochat]').forEach((b) => (b.onclick = async () => {
+        S.settings = await api('/api/settings', { method: 'PUT', body: { order_chat_id: b.dataset.ochat } });
         toast(t('saved'));
         render();
       }));
@@ -1776,7 +1841,7 @@ async function moneyCod(mv, q) {
   const courier = q.courier ?? (open.couriers[0]?.courier || '');
   const list = open.orders.filter((o) => (o.courier || '') === courier);
   mv.innerHTML = `<div class="stack">
-    ${open.couriers.length ? `<div class="grid">${open.couriers.map((c) => `<a class="card stat" style="text-decoration:none;${(c.courier || '') === courier ? 'outline:2px solid var(--coral)' : ''}" href="#/money?tab=cod&courier=${encodeURIComponent(c.courier)}">
+    ${open.couriers.length ? `<div class="grid">${open.couriers.map((c) => `<a class="card stat" style="text-decoration:none;${(c.courier || '') === courier ? 'outline:2px solid var(--accent)' : ''}" href="#/money?tab=cod&courier=${encodeURIComponent(c.courier)}">
       <div class="label">${esc(c.courier || t('no_courier'))}</div><div class="value">${money(c.amount)}</div>
       <div class="sub">${c.parcels} ${esc(t('parcels'))} · ${esc(t('oldest'))} ${ageDays(c.oldest)} ${esc(t('days_short'))}</div></a>`).join('')}</div>` : `<p class="muted">${esc(t('cod_none_open'))}</p>`}
     ${list.length ? `<form id="sf" class="card stack">
@@ -2116,6 +2181,7 @@ const ROUTES = [
   [/^\/settings$/, viewSettings],
   [/^\/categories$/, viewCategories],
   [/^\/cost-types$/, viewCostTypes],
+  [/^\/delivery$/, viewDelivery],
   [/^\/money$/, viewMoney],
   [/^\/pricelist$/, viewPriceList],
   [/^\/orders\/(\d+)\/invoice$/, viewInvoice],
