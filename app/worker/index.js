@@ -543,7 +543,8 @@ route('GET', '/api/products/:id', async ({ env, user, params }) => {
     WHERE v.product_id = ? ORDER BY m.id DESC LIMIT 100`).bind(id).all();
   const { results: lots } = await env.DB.prepare(`SELECT l.*, pu.code AS purchase_code FROM lots l LEFT JOIN purchases pu ON pu.id = l.purchase_id
     WHERE l.variant_id IN (SELECT id FROM variants WHERE product_id = ?) ORDER BY l.remaining = 0, l.id DESC LIMIT 60`).bind(id).all();
-  const out = { ...p, variants: variants.map((v) => withForecast(v, settings)), incoming, moves, lots };
+  const { results: photos } = await env.DB.prepare('SELECT id, key FROM product_photos WHERE product_id = ? ORDER BY sort, id').bind(id).all();
+  const out = { ...p, variants: variants.map((v) => withForecast(v, settings)), incoming, moves, lots, photos };
   if (!owner) {
     out.variants = out.variants.map(hideCost);
     out.lots = lots.map(({ unit_cost, ...l }) => l);
@@ -613,22 +614,50 @@ route('PATCH', '/api/products/:id', async ({ req, env, params }) => {
       .bind(str(b.name_km), str(b.name_en), int(b.category_id) || null, int(b.supplier_id) || null, str(b.source_url), str(b.notes), id).run();
   }
   if (b.active !== undefined) await env.DB.prepare('UPDATE products SET active = ? WHERE id = ?').bind(b.active ? 1 : 0, id).run();
+  if (b.public !== undefined) await env.DB.prepare('UPDATE products SET public = ? WHERE id = ?').bind(b.public === false || b.public === 0 ? 0 : 1, id).run();
   if (b.variants) await saveVariants(env, id, b.variants);
   return json({ ok: true });
 }, 'owner');
 
-route('PUT', '/api/products/:id/photo', async ({ req, env, params }) => {
+// Product photos: several per product, in order; the first is the cover (products.photo_key).
+const MAX_PHOTOS = 10;
+async function syncCover(env, productId) {
+  await env.DB.prepare('UPDATE products SET photo_key = (SELECT key FROM product_photos WHERE product_id = ? ORDER BY sort, id LIMIT 1) WHERE id = ?')
+    .bind(productId, productId).run();
+  return (await env.DB.prepare('SELECT photo_key FROM products WHERE id = ?').bind(productId).first())?.photo_key || null;
+}
+
+route('POST', '/api/products/:id/photos', async ({ req, env, params }) => {
   const id = int(params.id);
+  if (!(await env.DB.prepare('SELECT 1 FROM products WHERE id = ?').bind(id).first())) throw new HttpError(404, 'not_found');
   const type = req.headers.get('content-type') || '';
   if (!type.startsWith('image/')) throw new HttpError(400, 'not_image');
   const data = await req.arrayBuffer();
   if (data.byteLength > 3 * 1024 * 1024) throw new HttpError(413, 'too_big');
-  const key = `p${id}-${Date.now()}.jpg`;
+  const count = await env.DB.prepare('SELECT COUNT(*) AS n, COALESCE(MAX(sort), -1) AS last FROM product_photos WHERE product_id = ?').bind(id).first();
+  if (count.n >= MAX_PHOTOS) throw new HttpError(400, 'too_many_photos');
+  const key = `p${id}-${Date.now()}${Math.floor(Math.random() * 1000)}.jpg`;
   await env.PHOTOS.put(key, data, { httpMetadata: { contentType: type } });
-  const old = await env.DB.prepare('SELECT photo_key FROM products WHERE id = ?').bind(id).first();
-  await env.DB.prepare('UPDATE products SET photo_key = ? WHERE id = ?').bind(key, id).run();
-  if (old && old.photo_key) await env.PHOTOS.delete(old.photo_key);
-  return json({ photo_key: key });
+  const row = await env.DB.prepare('INSERT INTO product_photos (product_id, key, sort) VALUES (?, ?, ?) RETURNING id')
+    .bind(id, key, count.last + 1).first();
+  return json({ id: row.id, key, photo_key: await syncCover(env, id) });
+}, 'owner');
+
+route('DELETE', '/api/products/:id/photos/:pid', async ({ env, params }) => {
+  const id = int(params.id);
+  const ph = await env.DB.prepare('SELECT key FROM product_photos WHERE id = ? AND product_id = ?').bind(int(params.pid), id).first();
+  if (!ph) throw new HttpError(404, 'not_found');
+  await env.DB.prepare('DELETE FROM product_photos WHERE id = ?').bind(int(params.pid)).run();
+  await env.PHOTOS.delete(ph.key);
+  return json({ photo_key: await syncCover(env, id) });
+}, 'owner');
+
+// New order of the product's photos: ids, first = cover. Ids of other products are ignored.
+route('PUT', '/api/products/:id/photos/order', async ({ req, env, params }) => {
+  const id = int(params.id);
+  const ids = ((await body(req)).ids || []).map(int).filter(Boolean);
+  if (ids.length) await env.DB.batch(ids.map((pid, i) => env.DB.prepare('UPDATE product_photos SET sort = ? WHERE id = ? AND product_id = ?').bind(i, pid, id)));
+  return json({ photo_key: await syncCover(env, id) });
 }, 'owner');
 
 route('PATCH', '/api/lots/:id', async ({ req, env, params }) => {
@@ -1626,33 +1655,53 @@ async function catalogOn(env) {
   return r?.value === '1';
 }
 
+// What the public may know about a variant: its option, price and whether it is in stock. Never counts,
+// costs or incoming batches (those are the shop's own business).
+const publicVariant = (v) => ({ id: v.id, option: v.option, price: v.retail_price, availability: v.stock > 0 ? 'in' : 'out' });
+const publicShop = (s) => ({ name: s.shop_name, phone: s.shop_phone, messenger: s.shop_messenger, telegram: s.shop_telegram, khr_rate: s.khr_rate });
+
 route('GET', '/api/public/catalog', async ({ env }) => {
   if (!(await catalogOn(env))) throw new HttpError(404, 'catalog_off');
   const s = await getSettings(env);
-  const [{ results: products }, { results: variants }, { results: cats }] = await Promise.all([
-    env.DB.prepare(`SELECT id, name_km, name_en, category_id, photo_key FROM products WHERE active = 1 ORDER BY id DESC`).all(),
-    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1 ORDER BY v.id').all(),
+  const [{ results: products }, { results: variants }, { results: cats }, { results: counts }] = await Promise.all([
+    env.DB.prepare(`SELECT id, name_km, name_en, category_id, photo_key FROM products WHERE active = 1 AND public = 1 ORDER BY id DESC`).all(),
+    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1 AND p.public = 1 ORDER BY v.id').all(),
     env.DB.prepare('SELECT id, name, name_en, parent_id FROM categories WHERE active = 1 ORDER BY sort, name').all(),
+    env.DB.prepare('SELECT product_id, COUNT(*) AS n FROM product_photos GROUP BY product_id').all(),
   ]);
   const byProduct = {};
-  for (const v of variants.map((x) => withForecast(x, s)).filter((x) => x.retail_price > 0))
-    (byProduct[v.product_id] ||= []).push({
-      option: v.option, price: v.retail_price,
-      availability: v.stock > 0 ? 'in' : v.incoming > 0 ? 'pre' : 'out',
-      eta: v.stock > 0 ? null : v.next_eta,
-    });
+  for (const v of variants.map((x) => withForecast(x, s)).filter((x) => x.retail_price > 0)) (byProduct[v.product_id] ||= []).push(publicVariant(v));
+  const photos = Object.fromEntries(counts.map((c) => [c.product_id, c.n]));
   return json({
-    shop: { name: s.shop_name, phone: s.shop_phone, messenger: s.shop_messenger, telegram: s.shop_telegram, khr_rate: s.khr_rate },
+    shop: publicShop(s),
     categories: cats,
-    products: products.filter((p) => byProduct[p.id]).map((p) => ({ ...p, variants: byProduct[p.id] })),
+    products: products.filter((p) => byProduct[p.id]).map((p) => ({ ...p, photos: photos[p.id] || 0, variants: byProduct[p.id] })),
   }, 200, { 'cache-control': 'public, max-age=60' });
 }, 'public');
 
-// Product photos only (keys "p<id>-…" of an active product), and only while the catalogue is on.
+// One product's page on the public shop: all photos, the description (product note), every priced option.
+route('GET', '/api/public/products/:id', async ({ env, params }) => {
+  if (!(await catalogOn(env))) throw new HttpError(404, 'catalog_off');
+  const id = int(params.id);
+  const s = await getSettings(env);
+  const p = await env.DB.prepare('SELECT id, name_km, name_en, category_id, photo_key, notes FROM products WHERE id = ? AND active = 1 AND public = 1').bind(id).first();
+  if (!p) throw new HttpError(404, 'not_found');
+  const [{ results: variants }, { results: photos }] = await Promise.all([
+    env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND v.product_id = ? ORDER BY v.id').bind(id).all(),
+    env.DB.prepare('SELECT key FROM product_photos WHERE product_id = ? ORDER BY sort, id').bind(id).all(),
+  ]);
+  const live = variants.map((x) => withForecast(x, s)).filter((x) => x.retail_price > 0).map(publicVariant);
+  if (!live.length) throw new HttpError(404, 'not_found');
+  return json({ shop: publicShop(s), product: { ...p, description: p.notes || '', notes: undefined, photos: photos.map((x) => x.key), variants: live } },
+    200, { 'cache-control': 'public, max-age=60' });
+}, 'public');
+
+// Product photos only (keys "p<id>-…" of an active product shown on the shop), and only while the catalogue is on.
 route('GET', '/pub/photo/:key', async ({ env, params }) => {
   const key = params.key;
   if (!/^p\d+-\d+\.jpg$/.test(key) || !(await catalogOn(env))) return new Response('Not found', { status: 404 });
-  const owner = await env.DB.prepare('SELECT id FROM products WHERE photo_key = ? AND active = 1').bind(key).first();
+  const owner = await env.DB.prepare(`SELECT p.id FROM product_photos ph JOIN products p ON p.id = ph.product_id
+    WHERE ph.key = ? AND p.active = 1 AND p.public = 1`).bind(key).first();
   if (!owner) return new Response('Not found', { status: 404 });
   const obj = await env.PHOTOS.get(key);
   if (!obj) return new Response('Not found', { status: 404 });

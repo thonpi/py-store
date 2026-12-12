@@ -266,3 +266,13 @@ table.rows tr.dirty { background: #FFF6E5; }
 @media (max-width: 640px) { .show-sm { display: block; } }
 @media (max-width: 640px) { td .badge { white-space: normal; text-align: center; } }
 @media (max-width: 640px) { .fields.four > :last-child { grid-column: 1 / -1; } }
+
+/* Product photos (owner manager and staff view) */
+.phgrid { display: grid; gap: .75rem; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.phgrid figure { margin: 0; position: relative; border: 1px solid var(--line); border-radius: 10px; overflow: hidden; background: #fff; }
+.phgrid img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; background: var(--paper); }
+.phgrid .cover { position: absolute; top: .4rem; left: .4rem; }
+.phgrid figcaption { display: flex; gap: .3rem; padding: .4rem; align-items: center; }
+.phgrid figcaption [data-cover] { flex: 1; padding-inline: .3rem; font-size: .75rem; }
+.phgrid.view { margin-top: .75rem; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); }
+@media (max-width: 640px) { .phgrid { grid-template-columns: repeat(2, 1fr); } }

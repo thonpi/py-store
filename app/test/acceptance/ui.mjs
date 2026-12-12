@@ -157,13 +157,57 @@ await o.setViewportSize({ width: 390, height: 844 });
 ok('loading bar present; no overscroll bounce', await o.evaluate(() => !!document.querySelector('#pbar') && getComputedStyle(document.documentElement).overscrollBehaviorY === 'none'));
 ok('settings rows: no page errors', !o.errors.length, o.errors);
 
-// Public shop page.
-const p = await (await browser.newContext({ viewport: { width: 390, height: 844 } })).newPage();
+// Product screen (owner): photo manager, description, public switch.
+await o.setViewportSize({ width: 1100, height: 900 });
+await visit(o, '#/products/1');
+ok('product: photo manager with the cover', (await o.$$('#photos figure')).length >= 1 && !!(await o.$('#photos .cover')));
+ok('product: description is a text area with the note', (await o.$eval('textarea[name=notes]', (e) => e.value)).includes('Waterproof'));
+ok('product: show-on-shop switch ticked', await o.$eval('input[name=public]', (e) => e.checked));
+
+// Public shop page: wide screen, then phone.
+const shopCtx = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+const p = await shopCtx.newPage();
 const perr = [];
 p.on('pageerror', (e) => perr.push(e.message));
+await p.addInitScript(() => { window.__opened = []; window.open = (u) => { window.__opened.push(String(u)); return null; }; });
 await p.goto(B + '/shop');
-await p.waitForTimeout(1000);
-ok('shop page shows products', (await p.$$('.pcard')).length > 0);
+await p.waitForSelector('.card');
+const noOverflow = () => p.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth);
+ok('shop: products shown as cards', (await p.$$('.card')).length >= 3, (await p.$$('.card')).length);
+ok('shop (1280px): at least 4 cards per row', await p.$eval('#grid', (g) => getComputedStyle(g).gridTemplateColumns.split(' ').length >= 4), await p.$eval('#grid', (g) => getComputedStyle(g).gridTemplateColumns));
+ok('shop (1280px): nothing wider than the screen', await noOverflow());
+ok('shop: logo and Telegram in the header', !!(await p.$('.logo svg')) && !!(await p.$('#contact a[href^="https://t.me/pystore_test"]')));
+ok('shop: incoming product shows sold out, no date', await p.evaluate(() => { const c = [...document.querySelectorAll('.card')].find((x) => x.textContent.includes('ឆ័ត្រ')); return !!c && c.classList.contains('sold') && !/\d{4}-\d{2}-\d{2}/.test(c.textContent); }));
+await p.fill('#q', 'ឆ័ត្រ');
+ok('shop: search filters in place and keeps the box', (await p.$$('.card')).length === 1 && await p.evaluate(() => document.activeElement?.id === 'q'));
+await p.fill('#q', '');
+await p.click('.card[data-p="1"]');
+await p.waitForSelector('.info h1');
+ok('shop: product page has its own link', new URL(p.url()).searchParams.get('p') === '1', p.url());
+ok('shop: product page shows description and price', (await p.textContent('.desc')).includes('Waterproof') && /\$\d/.test(await p.textContent('.info .price')));
+await p.click('[data-q="1"]');
+ok('shop: quantity goes up', (await p.textContent('.qty output')).trim() === '2');
+await p.click('#order');
+const opened = await p.evaluate(() => window.__opened);
+const msg = opened[0] ? new URL(opened[0]).searchParams.get('text') || '' : '';
+ok('shop: order opens the shop Telegram with the order written', opened[0]?.startsWith('https://t.me/pystore_test') && msg.includes('កាបូបស្ពាយ') && msg.includes('× 2') && msg.includes('/shop?p=1'), [opened, msg]);
+await p.click('#lang');
+ok('shop: English button text', (await p.textContent('#order')).includes('Order on Telegram'));
+await p.click('#back');
+await p.waitForSelector('.card');
+ok('shop: back to all products', (await p.$$('.card')).length >= 3 && !new URL(p.url()).searchParams.get('p'));
+await p.goBack(); await p.waitForSelector('.info h1');
+ok('shop: browser back/forward works', new URL(p.url()).searchParams.get('p') === '1');
+await p.setViewportSize({ width: 390, height: 844 });
+await p.goto(B + '/shop');
+await p.waitForSelector('.card');
+ok('shop (phone): two cards per row, nothing wider than the screen', await p.$eval('#grid', (g) => getComputedStyle(g).gridTemplateColumns.split(' ').length === 2) && await noOverflow());
+await p.goto(B + '/shop?p=1');
+await p.waitForSelector('.info h1');
+ok('shop (phone): product page fits the screen', await noOverflow());
+await p.goto(B + '/shop?p=999999');
+await p.waitForTimeout(800);
+ok('shop: unknown product says it is gone', !!(await p.$('.empty')) && !!(await p.$('#back')));
 ok('shop page: no errors', !perr.length, perr);
 await browser.close();
 

@@ -28,7 +28,7 @@ function client() {
     let data; try { data = JSON.parse(text); } catch { data = text; }
     return { status: r.status, data };
   };
-  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), patch: (p, b) => call('PATCH', p, b), put: (p, b, raw) => call('PUT', p, b, raw), del: (p) => call('DELETE', p) };
+  return { get: (p) => call('GET', p), post: (p, b) => call('POST', p, b), patch: (p, b) => call('PATCH', p, b), put: (p, b, raw) => call('PUT', p, b, raw), postRaw: (p, raw) => call('POST', p, undefined, raw), del: (p) => call('DELETE', p) };
 }
 const tgCount = () => { try { return readFileSync(TG, 'utf8').trim().split('\n').filter(Boolean).length; } catch { return 0; } };
 const tgLast = () => JSON.parse(readFileSync(TG, 'utf8').trim().split('\n').pop());
@@ -57,8 +57,8 @@ r = await O.post('/api/products', { name_km: 'កាបូបស្ពាយ', n
   variants: [{ option: 'Black', weight_g: 250 }, { option: 'Pink', weight_g: 250 }] });
 ok('product with 2 variants', r.data.id === 1, r);
 r = await O.post('/api/products', { name_km: 'កាបូបស្ពាយ', variants: [{ sku: 'PY0001-1' }] }); ok('duplicate SKU refused', r.status === 409, r);
-r = await O.put('/api/products/1/photo', undefined, PHOTO);
-const photoKey = r.data.photo_key; ok('photo uploaded', /^p1-\d+\.jpg$/.test(photoKey || ''), r);
+r = await O.postRaw('/api/products/1/photos', PHOTO);
+const photoKey = r.data.key; ok('photo uploaded and is the cover', /^p1-\d+\.jpg$/.test(photoKey || '') && r.data.photo_key === photoKey, r);
 
 section = '4 Purchase pipeline';
 // From the invoice: items, total box grams, total $. Costs: air cargo, China shipping, agent fee.
@@ -180,6 +180,7 @@ await O.put('/api/settings', { catalog_enabled: '1', shop_messenger: 'https://m.
 r = await X.get('/api/public/catalog'); const txt = JSON.stringify(r.data);
 ok('on → products listed', r.status === 200 && r.data.products?.length === 1, r);
 ok('no cost / stock counts / supplier leaked', !/"cost"|"stock"|supplier|1688|source_url/.test(txt), txt.slice(0, 300));
+ok('incoming batches and arrival dates stay private', !/"eta"|"pre"|incoming|next_eta|forecast/.test(txt) && r.data.products.every((p) => p.variants.every((v) => ['in', 'out'].includes(v.availability))), txt.slice(0, 300));
 r = await fetch(`${B}/pub/photo/${photoKey}`); ok('product photo public', r.status === 200, r.status);
 r = await fetch(`${B}/pub/photo/${receiptKey}`); ok('receipt photo NOT public', r.status === 404, r.status);
 r = await fetch(`${B}/photo/${photoKey}`); ok('private photo path needs login', r.status === 401, r.status);
@@ -392,6 +393,53 @@ ok('backup holds the data as SQL, without sessions', /INSERT INTO "orders"/.test
 r = await S.get('/api/backups'); ok('staff cannot list backups', r.status === 403, r.status);
 r = await S.get('/api/backups/' + bk); ok('staff cannot download backups', r.status === 403, r.status);
 r = await S.get('/photo/' + encodeURIComponent('_backups/' + bk)); ok('backups are not reachable through the photo link', r.status === 404, r.status);
+
+section = '20 Public shop: photos, product page, hidden products';
+await O.put('/api/settings', { catalog_enabled: '1', shop_telegram: 'https://t.me/pystore_test' });
+r = await S.postRaw('/api/products/1/photos', PHOTO); ok('staff cannot add photos', r.status === 403, r.status);
+const firstKey = (await O.get('/api/products/1')).data.photos[0]?.key;
+for (const ph of (await O.get('/api/products/1')).data.photos.slice(1)) await O.del(`/api/products/1/photos/${ph.id}`);
+r = await O.postRaw('/api/products/1/photos', PHOTO); const second = r.data;
+ok('second photo added, cover unchanged', !!second.key && second.photo_key === firstKey, r);
+r = await O.get('/api/products/1'); ok('product lists its photos in order', r.data.photos.length === 2 && r.data.photos[0].key === firstKey && r.data.photos[1].key === second.key, r.data.photos);
+const [ph1, ph2] = r.data.photos;
+r = await O.put('/api/products/1/photos/order', { ids: [ph2.id, ph1.id] }); ok('reorder makes the second photo the cover', r.data.photo_key === second.key, r);
+r = await O.get('/api/products'); ok('cover shows on the product list', r.data.find((p) => p.id === 1).photo_key === second.key);
+r = await X.get('/api/public/catalog'); ok('public list: new cover and photo count', r.data.products.find((p) => p.id === 1)?.photo_key === second.key && r.data.products.find((p) => p.id === 1)?.photos === 2, r.data.products);
+const p1 = (await O.get('/api/products/1')).data;
+r = await O.patch('/api/products/1', { name_km: p1.name_km, name_en: p1.name_en, category_id: p1.category_id, supplier_id: p1.supplier_id, source_url: p1.source_url,
+  notes: 'ក្រណាត់ក្រាស់ ធន់ទឹក\nWaterproof, 20L' });
+r = await X.get('/api/public/products/1'); const detail = r.data; const dtxt = JSON.stringify(r.data);
+ok('product page: photos in order, description, priced options', r.status === 200 && detail.product.photos.join() === [second.key, firstKey].join() && detail.product.description.includes('Waterproof') && detail.product.variants.length >= 1, r);
+ok('product page: no cost, stock counts, supplier or incoming', !/"cost"|"stock"|supplier|1688|source_url|"eta"|incoming|"notes"/.test(dtxt), dtxt.slice(0, 300));
+ok('product page: shop Telegram sent', detail.shop.telegram === 'https://t.me/pystore_test', detail.shop);
+r = await fetch(`${B}/pub/photo/${second.key}`); ok('every photo of a shown product is public', r.status === 200, r.status);
+r = await O.patch('/api/products/1', { public: false });
+r = await X.get('/api/public/catalog'); ok('hidden product not on the public list', !r.data.products.some((p) => p.id === 1), r.data.products.map((p) => p.id));
+r = await X.get('/api/public/products/1'); ok('hidden product page is 404', r.status === 404, r.status);
+r = await fetch(`${B}/pub/photo/${second.key}`); ok('hidden product photos not public', r.status === 404, r.status);
+r = await O.get('/api/products/1'); ok('hidden product still in the shop app with its stock', r.data.public === 0 && r.data.variants[0].stock > 0, r.data.public);
+r = await S.patch('/api/products/1', { public: true }); ok('staff cannot change the public switch', r.status === 403, r.status);
+await O.patch('/api/products/1', { public: true });
+r = await X.get('/api/public/products/1'); ok('shown again', r.status === 200, r.status);
+r = await O.del(`/api/products/1/photos/${ph2.id}`); ok('removing the cover makes the next photo the cover', r.data.photo_key === firstKey, r);
+r = await fetch(`${B}/pub/photo/${second.key}`); ok('removed photo is gone', r.status === 404, r.status);
+r = await O.del(`/api/products/1/photos/${ph2.id}`); ok('removing twice → 404', r.status === 404, r.status);
+r = await O.put('/api/products/1/photos/order', { ids: [999999] }); ok("other products' photo ids ignored in reorder", r.data.photo_key === firstKey, r);
+for (let i = 0; i < 9; i++) await O.postRaw('/api/products/1/photos', PHOTO);
+r = await O.postRaw('/api/products/1/photos', PHOTO); ok('at most 10 photos', r.status === 400 && r.data.error === 'too_many_photos', r);
+for (const ph of (await O.get('/api/products/1')).data.photos.slice(1)) await O.del(`/api/products/1/photos/${ph.id}`);
+r = await O.get('/api/products/1'); ok('extra photos removed, cover kept', r.data.photos.length === 1 && r.data.photo_key === firstKey, r.data.photos);
+// A product that is only on its way (incoming batch, no stock) shows as sold out, with no date.
+r = await O.post('/api/products', { name_km: 'ឆ័ត្រ', name_en: 'Umbrella', category_id: 1, variants: [{ option: 'Red', retail_price: 6 }] }); const umb = r.data.id;
+const umbV = (await O.get('/api/products/' + umb)).data.variants[0].id;
+await O.post('/api/purchases', { eta: ETA1, items: [{ variant_id: umbV, qty: 10, total_g: 3000, total_usd: 20 }] });
+r = await X.get('/api/public/products/' + umb); ok('incoming-only product: sold out, no date', r.status === 200 && r.data.product.variants[0].availability === 'out' && !/eta|incoming|pre/.test(JSON.stringify(r.data.product)), r.data);
+r = await X.get('/api/public/products/999999'); ok('unknown product → 404', r.status === 404, r.status);
+r = await X.get('/api/public/products/abc'); ok('bad product id → 404', r.status === 404, r.status);
+await O.put('/api/settings', { catalog_enabled: '0' });
+r = await X.get('/api/public/products/1'); ok('catalogue off → product page off', r.status === 404, r.status);
+await O.put('/api/settings', { catalog_enabled: '1' });
 
 const failed = results.filter((x) => !x.pass);
 let last = '';

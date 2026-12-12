@@ -63,5 +63,8 @@ npm run backup -- --local                  # export the database to backups/ (wi
 - **Telegram alerts:** token only as a secret, `npx wrangler secret put TELEGRAM_BOT_TOKEN`; the chat is picked in Settings.
   Locally: `wrangler dev --var TELEGRAM_BOT_TOKEN:x --var TELEGRAM_API:http://127.0.0.1:9999` against a fake server.
   The 08:00 summary is the cron in wrangler.jsonc (test: `--test-scheduled`, then GET /cdn-cgi/handler/scheduled).
-- **Public catalogue** `/shop`: off until Settings → catalogue is ticked. It may show names, photos, retail prices and
-  in-stock / pre-order / sold-out only — never stock counts, cost, suppliers or receipts.
+- **Public shop** `/shop` (product page `/shop?p=<id>`): off until Settings → catalogue is ticked. Only products with
+  `products.public = 1`. It may show names, photos (`product_photos`, first = cover = `products.photo_key`), the description
+  (`products.notes`), retail prices and **in stock / sold out only** — never stock counts, cost, suppliers, receipts, incoming
+  batches or arrival dates (also not in the post text). "Order on Telegram" opens the `shop_telegram` chat with the order written.
+  Brand files and guide: `sales/brand/` (not in git).

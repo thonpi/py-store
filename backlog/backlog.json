@@ -890,6 +890,18 @@
       "description": "",
       "subtasks": [],
       "created": "2026-12-11"
+    },
+    {
+      "key": "PYS-39",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Public shop redesign: new brand, wider grid, product pages (?p=id) with photo gallery and description, several photos per product, show-on-shop switch, incoming batches kept private, Order on Telegram with the order written",
+      "description": "",
+      "subtasks": [],
+      "created": "2026-12-12"
     }
   ],
   "questions": [
@@ -1002,6 +1014,10 @@
     {
       "date": "2026-12-11",
       "text": "Deployed d899a0ec (commit 05fb467): migration 0008 applied after backup; existing batch got $35 opening payment."
+    },
+    {
+      "date": "2026-12-12",
+      "text": "PYS-39 built and tested (8 unit / 233 API / 130 screen). Migration 0009_shop_photos.sql tested on a copy of live data (4 products keep their photo as cover, all stay on the shop)."
     }
   ]
 }

@@ -803,6 +803,7 @@ async function viewProducts(v) {
         const risk = p.variants.some((x) => x.runs_out_before_eta), low = p.variants.some((x) => x.is_low);
         return `<a class="list-item" href="#/products/${p.id}">${photo(p.photo_key)}
           <div class="grow"><b>${esc(pname(p))}</b> ${p.category_id ? `<span class="hint">${esc(catLabel(p.category_id))}</span>` : ''}
+            ${p.public === 0 && S.settings.catalog_enabled === '1' ? `<span class="badge">${esc(t('hidden_from_shop'))}</span>` : ''}
             <div class="small muted">${p.variants.length} ${esc(t('variants_unit'))} · ${prices.length ? money(Math.min(...prices)) + (Math.max(...prices) > Math.min(...prices) ? '–' + money(Math.max(...prices)) : '') : '–'}</div>
             <div class="small">${esc(t('on_hand'))} <b class="num">${stock}</b>${inc ? ` · <span style="color:#126B45">+${inc} ${esc(t('incoming'))}${eta ? ' · ' + esc(eta) : ''}</span>` : ''}
               ${risk ? `<span class="badge bad">${esc(t('risk_filter'))}</span>` : low ? `<span class="badge warn">${esc(t('low_stock'))}</span>` : ''}</div>
@@ -840,20 +841,24 @@ async function viewProduct(v, id) {
 
   const infoView = `<div class="card"><div class="row" style="align-items:flex-start">${photo(p.photo_key, 'thumb lg')}
     <div class="grow"><p><b>${esc(p.name_km)}</b>${p.name_en ? `<br><span class="muted">${esc(p.name_en)}</span>` : ''}</p>
-    <p class="small">${esc(catLabel(p.category_id))}</p>${p.notes ? `<p class="small">${esc(p.notes)}</p>` : ''}</div></div>
+    <p class="small">${esc(catLabel(p.category_id))}</p>${p.notes ? `<p class="small" style="white-space:pre-line">${esc(p.notes)}</p>` : ''}</div></div>
+    ${(p.photos || []).length > 1 ? `<div class="phgrid view">${p.photos.map((x) => `<figure><img src="/photo/${encodeURIComponent(x.key)}" alt="" loading="lazy"></figure>`).join('')}</div>` : ''}
     <div class="table-wrap"><table><tr><th class="hide-sm">SKU</th><th>${esc(t('option'))}</th><th class="num">${esc(t('price'))}</th><th class="num">${esc(t('wholesale'))}</th></tr>
     ${p.variants.filter((x) => x.active).map((x) => `<tr><td class="num hide-sm">${esc(x.sku)}</td><td>${esc(x.option || '')}<div class="hint show-sm">${esc(x.sku)}</div></td><td class="num">${money(x.retail_price)}<div class="hint">${khr(x.retail_price)}</div></td><td class="num">${money(x.wholesale_price)}</td></tr>`).join('')}</table></div></div>`;
 
   const infoForm = `<form id="pf" class="card stack">
     <div class="row" style="align-items:flex-start">
-      <div>${photo(p.photo_key, 'thumb lg')}${!isNew ? `<label class="btn sm" style="margin-top:.4rem">${esc(t('photo'))}<input type="file" accept="image/*" id="photo" hidden></label>` : ''}</div>
+      <div>${photo(p.photo_key, 'thumb lg')}</div>
       <div class="fields grow">
         ${field('name_km', t('name_km'), p.name_km, 'required')}
         ${field('name_en', t('name_en'), p.name_en)}
         <div><label>${esc(t('category'))} · <a href="#/categories">${esc(t('manage'))}</a></label><select name="category_id"><option value="">–</option>${catOptions(p.category_id)}</select></div>
         <div><label>${esc(t('supplier'))}</label><select name="supplier_id"><option value="">–</option>${S.suppliers.map((s) => opt(s.id, s.name, p.supplier_id)).join('')}</select></div>
         <div class="wide"><label>${esc(t('source_url'))}</label><div class="row"><input name="source_url" class="grow" value="${esc(p.source_url || '')}" placeholder="https://detail.1688.com/...">${p.source_url ? `<a class="btn sm" target="_blank" rel="noopener" href="${esc(p.source_url)}">↗</a>` : ''}</div></div>
-        <div class="wide"><label>${esc(t('note'))}</label><input name="notes" value="${esc(p.notes || '')}"></div>
+        <div class="wide"><label for="f-notes">${esc(t('description'))}</label><textarea id="f-notes" name="notes" rows="4">${esc(p.notes || '')}</textarea>
+          <p class="hint">${esc(t('description_help'))}</p></div>
+        <div class="wide"><label class="row" style="color:var(--ink);font-size:.95rem"><input type="checkbox" name="public" ${p.public === 0 ? '' : 'checked'}> ${esc(t('show_on_shop'))}</label>
+          <p class="hint">${esc(t('show_on_shop_help'))}</p></div>
       </div>
     </div>
     <div><h3>${esc(t('variants'))}</h3><p class="hint">${esc(t('variants_help'))}</p>
@@ -892,7 +897,7 @@ async function viewProduct(v, id) {
       <td class="small muted hide-sm">${esc(m.user_name || '')}</td></tr>`).join('')}</table></div>` : `<p class="muted">${esc(t('no_data'))}</p>`}
   </div>`;
 
-  v.innerHTML = `<div class="stack">${head}${edit ? infoForm : infoView}${stockPanel}</div>`;
+  v.innerHTML = `<div class="stack">${head}${edit ? infoForm : infoView}${edit && !isNew ? photosCard(p) : ''}${stockPanel}</div>`;
   bindRowLinks(v);
   if (!isNew) $('#post').onclick = async () => {
     const text = postText(p);
@@ -929,7 +934,8 @@ async function viewProduct(v, id) {
       return row;
     }).filter((r) => r.id || r.sku || r.option || r.retail_price || $$('#vt tr[data-vid]').length === 1);
     try {
-      const body = { name_km: d.name_km, name_en: d.name_en, category_id: d.category_id, supplier_id: d.supplier_id, source_url: d.source_url, notes: d.notes, variants };
+      const body = { name_km: d.name_km, name_en: d.name_en, category_id: d.category_id, supplier_id: d.supplier_id, source_url: d.source_url, notes: d.notes,
+        public: f.elements.public.checked, variants };
       if (isNew) {
         const r = await api('/api/products', { method: 'POST', body });
         toast(t('saved'));
@@ -947,15 +953,60 @@ async function viewProduct(v, id) {
     await api('/api/products/' + id, { method: 'PATCH', body: { active: false } });
     go('#/products');
   };
-  $('#photo').onchange = async (e) => {
-    const file = e.target.files[0];
-    if (!file) return;
+  bindPhotos(v, id, p.photos || []);
+}
+
+// Product photos: up to 10, in order; the first is the cover on lists and the public shop.
+const MAX_PHOTOS = 10;
+function photosCard(p) {
+  const ph = p.photos || [];
+  return `<div class="card" id="photos"><div class="spread"><h2>${esc(t('photos'))} <span class="hint">${ph.length}/${MAX_PHOTOS}</span></h2>
+    ${ph.length < MAX_PHOTOS ? `<label class="btn sm">📷 ${esc(t('add_photos'))}<input type="file" accept="image/*" multiple id="addph" hidden></label>` : ''}</div>
+    <p class="hint">${esc(t('photos_help'))}</p>
+    ${ph.length ? `<div class="phgrid">${ph.map((x, i) => `<figure data-ph="${x.id}"><img src="/photo/${encodeURIComponent(x.key)}" alt="" loading="lazy">
+      ${i === 0 ? `<span class="badge ok cover">${esc(t('cover'))}</span>` : ''}
+      <figcaption>
+        <button type="button" class="btn sm" data-mv="-1" ${i === 0 ? 'disabled' : ''} aria-label="${esc(t('move_left'))}">←</button>
+        ${i ? `<button type="button" class="btn sm" data-cover>${esc(t('make_cover'))}</button>` : '<span class="grow"></span>'}
+        <button type="button" class="btn sm" data-mv="1" ${i === ph.length - 1 ? 'disabled' : ''} aria-label="${esc(t('move_right'))}">→</button>
+        <button type="button" class="btn sm danger" data-rmph aria-label="${esc(t('remove'))}">✕</button></figcaption></figure>`).join('')}</div>`
+      : `<p class="muted">${esc(t('no_photos'))}</p>`}
+  </div>`;
+}
+
+function bindPhotos(v, id, photos) {
+  const ids = photos.map((x) => x.id);
+  const done = () => { S.products = null; render(); };
+  const reorder = async (order) => {
+    try { await api(`/api/products/${id}/photos/order`, { method: 'PUT', body: { ids: order } }); done(); } catch (err) { toast(err.message, true); }
+  };
+  $$('[data-ph]', v).forEach((fig) => {
+    const pid = Number(fig.dataset.ph);
+    const i = ids.indexOf(pid);
+    $$('[data-mv]', fig).forEach((b) => (b.onclick = () => {
+      const o = [...ids];
+      const j = i + Number(b.dataset.mv);
+      [o[i], o[j]] = [o[j], o[i]];
+      reorder(o);
+    }));
+    const c = $('[data-cover]', fig);
+    if (c) c.onclick = () => reorder([pid, ...ids.filter((x) => x !== pid)]);
+    $('[data-rmph]', fig).onclick = async () => {
+      if (!confirm(t('confirm_remove_photo'))) return;
+      try { await api(`/api/products/${id}/photos/${pid}`, { method: 'DELETE' }); done(); } catch (err) { toast(err.message, true); }
+    };
+  });
+  const add = $('#addph', v);
+  if (add) add.onchange = async (e) => {
+    const files = [...e.target.files].slice(0, MAX_PHOTOS - ids.length);
     try {
-      const blob = await shrinkImage(file);
-      await api(`/api/products/${id}/photo`, { method: 'PUT', body: blob, raw: true, type: 'image/jpeg' });
+      for (const [k, file] of files.entries()) {
+        toast(`${t('uploading')} ${k + 1}/${files.length}`);
+        await api(`/api/products/${id}/photos`, { method: 'POST', body: await shrinkImage(file), raw: true, type: 'image/jpeg' });
+      }
       toast(t('saved'));
-      render();
     } catch (err) { toast(err.message, true); }
+    done();
   };
 }
 
@@ -982,7 +1033,8 @@ function batchesCard(p) {
 function postText(p) {
   const live = p.variants.filter((x) => x.active && x.retail_price > 0);
   const tag = (s) => '#' + String(s || '').replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
-  const avail = (x) => (x.stock > 0 ? '✅ មានស្តុក' : x.incoming > 0 ? `⏳ កម្ម៉ង់ទុកមុន · មកដល់ ${x.next_eta || 'ឆាប់ៗ'}` : '❌ អស់ពីស្តុក');
+  // Incoming batches are the shop's own business: a post says only in stock or sold out.
+  const avail = (x) => (x.stock > 0 ? '✅ មានស្តុក' : '❌ អស់ពីស្តុក');
   const s = S.settings;
   return [
     `🔥 ${p.name_km}${p.name_en ? ' | ' + p.name_en : ''}`,
@@ -992,7 +1044,7 @@ function postText(p) {
     '🚚 ដឹកជញ្ជូនទូទាំងប្រទេស · ទូទាត់ពេលទទួលទំនិញ (COD)',
     s.shop_phone ? `📞 ${s.shop_phone}` : null,
     s.shop_telegram ? `💬 ${s.shop_telegram}` : null,
-    s.catalog_enabled === '1' ? `🛍️ ${location.origin}/shop` : null,
+    s.catalog_enabled === '1' ? `🛍️ ${location.origin}/shop${p.public === 0 ? '' : '?p=' + p.id}` : null,
     '',
     [tag(shopParts()[0]), tag(catById(p.category_id)?.name), tag(p.name_km), '#ទំនិញល្អតម្លៃថោក', '#Cambodia'].filter((x) => x.length > 1).join(' '),
   ].filter((l) => l !== null).join('\n');
@@ -1579,7 +1631,7 @@ async function viewSettings(v) {
     <form id="sf" class="card"><h2>${esc(t('shop_settings'))}</h2><div class="fields">
       ${field('shop_name', t('set_shop_name'), s.shop_name)}${field('shop_phone', t('set_shop_phone'), s.shop_phone)}
       <div class="wide">${field('shop_address', t('set_shop_address'), s.shop_address)}</div>
-      ${field('shop_messenger', t('set_shop_messenger'), s.shop_messenger, 'placeholder="https://m.me/…"')}${field('shop_telegram', t('set_shop_telegram'), s.shop_telegram, 'placeholder="https://t.me/…"')}
+      ${field('shop_messenger', t('set_shop_messenger'), s.shop_messenger, 'placeholder="https://m.me/…"')}${field('shop_telegram', t('set_shop_telegram'), s.shop_telegram, 'placeholder="https://t.me/…"')}<p class="hint wide">${esc(t('set_shop_telegram_help'))}</p>
       <div class="wide"><label class="row" style="color:var(--ink);font-size:.95rem"><input type="checkbox" name="catalog_enabled" ${s.catalog_enabled === '1' ? 'checked' : ''}> ${esc(t('set_catalog_enabled'))}
         ${s.catalog_enabled === '1' ? `<a href="/shop" target="_blank" rel="noopener">/shop ↗</a>` : ''}</label></div>
       ${nf('khr_rate', '1')}${nf('retail_margin_pct')}${nf('wholesale_markup')}${nf('wholesale_min_qty', '1')}${nf('min_margin_pct')}${nf('low_stock', '1')}${nf('lead_time_days', '1')}
