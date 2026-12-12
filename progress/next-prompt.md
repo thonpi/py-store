@@ -3,9 +3,9 @@ Resume PY Store (folder: P Work/PY-Store).
 **Read first:** `PY-Store/CLAUDE.md` (now has UI rules from the owner), then `node backlog/board.mjs`.
 
 ## Where things stand
-- **Live:** https://store.pydigital.dev, last deployed 2026-12-11 (version d899a0ec).
+- **Live:** https://store.pydigital.dev, last deployed 2026-12-12 (version ed919f20).
   - D1 `py-store` and R2 `py-store-photos`, both APAC
-  - migrations 0001–0008 applied (0008 after backup `app/backups/py-store-2026-12-11-pre0008.sql`) (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
+  - migrations 0001–0009 applied (0009 after backup `app/backups/py-store-2026-12-12-pre0009.sql`; 0008 after `py-store-2026-12-11-pre0008.sql`) (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
   - owner account created
   - Telegram bot secret set and chat connected; 08:00 summary cron active
   - first live backup: `app/backups/py-store-2026-12-10.sql` (kept out of git)
@@ -64,4 +64,8 @@ Resume PY Store (folder: P Work/PY-Store).
 ## Start with
 `/tracker`, then `/run`. Open Claude Code in the PY-Store folder so the project commands load.
 
-Stopped: 2026-12-11 (+07), after building PYS-38 + cash flow and deploying it.
+- **Deployed 2026-12-12 (commits 55aba8d, 8771797), PYS-39 In Review:** public shop redesign — new brand (sales/brand), product pages `/shop?p=<id>`,
+  up to 10 photos per product, show-on-shop switch, incoming batches never public, Order on Telegram (needs `shop_telegram` in Settings; not set yet).
+- **Sales folder** `sales/` (not in git): posting plan, Khmer replies, brand/logo files.
+
+Stopped: 2026-12-12 (+07), after deploying PYS-39.

@@ -1018,6 +1018,10 @@
     {
       "date": "2026-12-12",
       "text": "PYS-39 built and tested (8 unit / 233 API / 130 screen). Migration 0009_shop_photos.sql tested on a copy of live data (4 products keep their photo as cover, all stay on the shop)."
+    },
+    {
+      "date": "2026-12-12",
+      "text": "PYS-39 deployed: ed919f20 (migration 0009 applied after backup)."
     }
   ]
 }
