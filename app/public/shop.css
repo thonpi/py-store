@@ -184,8 +184,6 @@ button { font: inherit; cursor: pointer; }
   .contact .btn { width: 40px; height: 40px; padding: 0; }
   .contact .btn .tx { display: none; }
   .contact .btn svg { width: 20px; height: 20px; }
-  /* Every number is on the product page and in the footer; the header keeps the first. */
-  .contact .ph ~ .ph { display: none; }
   .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .75rem; }
   .card .body { padding: .7rem .75rem .8rem; }
   .card .name { font-size: .92rem; }

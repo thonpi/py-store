@@ -181,7 +181,7 @@ await o.click('#dlt tr[data-id=""] [data-saverow]');
 await o.waitForTimeout(500);
 ok('delivery options screen: a new provinces option saves', (await o.$$('#dlt tr[data-id]:not([data-id=""])')).length === dlBefore + 2, await o.textContent('#toast'));
 
-// Two shop numbers ("097… / 012…"): each gets a call button.
+// Shop numbers are set, but the public shop shows no phone or call button (Telegram only).
 await o.evaluate(() => fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ shop_phone: '097 000 0001 / 012 000 002' }) }));
 
 // Public shop page: wide screen, then phone.
@@ -258,7 +258,7 @@ await p.waitForSelector('.card');
 ok('shop (phone): two cards per row, nothing wider than the screen', await p.$eval('#grid', (g) => getComputedStyle(g).gridTemplateColumns.split(' ').length === 2) && await noOverflow());
 await p.goto(B + '/shop?p=1');
 await p.waitForSelector('.info h1');
-ok('shop (phone): product page fits the screen (two phone numbers)', await noOverflow());
+ok('shop (phone): product page fits the screen', await noOverflow());
 ok('shop (phone): slim sticky header in one row', await stuck() && await p.$eval('.head', (h) => h.offsetHeight <= 72));
 await p.goto(B + '/shop'); await p.waitForSelector('.card');
 ok('shop (phone): search bar sticks just under the header', await p.evaluate(async () => {
@@ -266,11 +266,11 @@ ok('shop (phone): search bar sticks just under the header', await p.evaluate(asy
   return Math.abs(document.querySelector('#bar').getBoundingClientRect().top - document.querySelector('.head').getBoundingClientRect().bottom) <= 1;
 }));
 await p.goto(B + '/shop?p=1'); await p.waitForSelector('.info h1');
-ok('shop: a call button for each shop number', (await p.$$('.actions a[href^="tel:"]')).length === 2);
+ok('shop: no call buttons or phone numbers anywhere', (await p.$$('a[href^="tel:"]')).length === 0 && !(await p.textContent('body')).includes('097 000 0001'));
 await p.goto(B + '/shop?p=999999');
 // The owner's report shows what the shop pages above counted (each kind once per visit).
 await visit(o, '#/money?tab=shop&days=7');
-ok('shop activity: tiles, bars and the product table', await o.$$eval('#shopstats .stat', (x) => x.length) === 5
+ok('shop activity: tiles, bars and the product table', await o.$$eval('#shopstats .stat', (x) => x.length) === 4
   && await o.$$eval('.sbars .sb', (x) => x.length) === 7 && !!(await o.$('#shopprod tr[data-p="1"]')));
 ok('shop activity: product views counted from the shop pages', +(await o.textContent('#shopstats [data-ev=view] .value')) >= 1
   && +(await o.textContent('#shopstats [data-ev=chat] .value')) >= 1);

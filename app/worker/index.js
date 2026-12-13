@@ -1670,7 +1670,7 @@ export async function dailyDigest(env) {
   ];
   const web = Object.fromEntries((await env.DB.prepare('SELECT event, SUM(n) AS n FROM shop_stats WHERE day = ? GROUP BY event').bind(yesterday).all())
     .results.map((r) => [r.event, r.n]));
-  if (Object.keys(web).length) lines.push(`🌐 ហាងអនឡាញ: ${web.visit || 0} ចូលហាង · ${web.view || 0} មើលទំនិញ · ${web.chat || 0} ចុចឆាត · ${web.call || 0} ចុចហៅ · ${web.order || 0} កម្ម៉ង់`);
+  if (Object.keys(web).length) lines.push(`🌐 ហាងអនឡាញ: ${web.visit || 0} ចូលហាង · ${web.view || 0} មើលទំនិញ · ${web.chat || 0} ចុចឆាត · ${web.order || 0} កម្ម៉ង់`);
   if (open.results.length) lines.push(`ត្រូវធ្វើ: ${open.results.map((r) => `${st[r.status]} ${r.n}`).join(' · ')}`);
   if (risk.length) lines.push('', '📦 ស្តុកត្រូវតាមដាន:', ...risk.map((v) => `• ${v.name_km} ${v.option || ''}: នៅសល់ ${v.stock}${v.runs_out_before_eta ? ` · អស់មុនទំនិញមកដល់ (${v.next_eta})` : ''}`));
   if (eta.results.length) lines.push('', '🚚 ទំនិញត្រូវមកដល់:', ...eta.results.map((p) => `• ${p.code} · ${p.eta}${p.eta < today ? ' (យឺត)' : ''}`));
@@ -1714,7 +1714,7 @@ async function catalogOn(env) {
 const publicVariant = (v) => ({ id: v.id, option: v.option, price: v.retail_price, availability: v.stock > 0 ? 'in' : 'out' });
 // Website orders go to the order chat, else the alerts chat; the form shows only when one of them can receive.
 const orderChat = (s) => s.order_chat_id || s.telegram_chat_id || '';
-const publicShop = (s, env) => ({ name: s.shop_name, phone: s.shop_phone, messenger: s.shop_messenger, telegram: s.shop_telegram, khr_rate: s.khr_rate,
+const publicShop = (s, env) => ({ name: s.shop_name, messenger: s.shop_messenger, telegram: s.shop_telegram, khr_rate: s.khr_rate,
   can_order: !!(env.TELEGRAM_BOT_TOKEN && orderChat(s)) });
 
 route('GET', '/api/public/catalog', async ({ env }) => {
@@ -1828,7 +1828,7 @@ async function shopMeta(env, url) {
     'og:image': `${origin}/og.png`, 'og:image:width': '1200', 'og:image:height': '630', 'og:locale': 'km_KH',
     'twitter:card': 'summary_large_image', 'twitter:title': shopName, 'twitter:description': description, 'twitter:image': `${origin}/og.png`,
   }), ld({ '@context': 'https://schema.org', '@type': 'Store', name: shopName, url: `${origin}/shop`, image: `${origin}/og.png`, logo: `${origin}/og.png`,
-    telephone: (String(s.shop_phone || '').split(/[\/,;]/)[0] || '').trim() || undefined, priceRange: '$',
+    priceRange: '$',
     address: { '@type': 'PostalAddress', addressLocality: 'Phnom Penh', addressCountry: 'KH' } })].join('\n');
   return { title: `${shopName} · ទំនិញល្អ តម្លៃសមរម្យ`, description, head, status: id ? 404 : 200 };
 }
@@ -1877,7 +1877,8 @@ route('POST', '/api/public/hit', async ({ req, env }) => {
   const none = new Response(null, { status: 204 });
   const b = await body(req).catch(() => ({}));
   const e = str(b.e), pid = int(b.p) || 0;
-  if (!SHOP_EVENTS.includes(e) || e === 'order' || BOT_UA.test(req.headers.get('user-agent') || '')) return none;
+  // 'call' is kept in the table for old counts; the shop has had no call buttons since PYS-43.
+  if (!SHOP_EVENTS.includes(e) || e === 'order' || e === 'call' || BOT_UA.test(req.headers.get('user-agent') || '')) return none;
   if (!(await catalogOn(env))) return none;
   if (pid) {
     if (!(await env.DB.prepare('SELECT 1 FROM products WHERE id = ? AND active = 1 AND public = 1').bind(pid).first())) return none;

@@ -7,7 +7,7 @@ import { bagMark as bag, timeRange, optionParts } from './ui.js';
 const DICT = {
   km: {
     search: 'ស្វែងរកទំនិញ…', all: 'ទាំងអស់', in: 'មានស្តុក', out: 'អស់ពីស្តុក', from: 'ចាប់ពី', products: 'មុខទំនិញ',
-    call: 'ហៅទូរស័ព្ទ', off: 'ហាងមិនទាន់បើកនៅឡើយទេ។', none: 'រកមិនឃើញទំនិញ', back: 'ទំនិញទាំងអស់', gone: 'ទំនិញនេះមិនមានទៀតទេ។',
+    off: 'ហាងមិនទាន់បើកនៅឡើយទេ។', none: 'រកមិនឃើញទំនិញ', back: 'ទំនិញទាំងអស់', gone: 'ទំនិញនេះមិនមានទៀតទេ។',
     option: 'ជ្រើសរើស', qty: 'ចំនួន', order_tg: 'កម្ម៉ង់តាម Telegram', ask_tg: 'សួរតាម Telegram', order_chat: 'កម្ម៉ង់តាមការជជែក',
     copied: 'បានចម្លងសារ — បិទភ្ជាប់ក្នុងការជជែក ហើយចុចផ្ញើ', copied_tg: 'សារក៏ត្រូវបានចម្លងដែរ — បើការជជែកទទេ សូមបិទភ្ជាប់វា',
     desc: 'ព័ត៌មានលម្អិត', pay: '💵 ទូទាត់ពេលទទួលទំនិញ (COD) ឬ ABA',
@@ -15,13 +15,13 @@ const DICT = {
     delivery: 'ការដឹកជញ្ជូន', scope_phnom_penh: 'ក្នុងភ្នំពេញ', scope_provinces: 'ទៅខេត្ត', time: 'ម៉ោងដឹក', free: 'ឥតគិតថ្លៃ',
     form_title: 'ព័ត៌មានដឹកជញ្ជូន', f_name: 'ឈ្មោះ', f_phone: 'លេខទូរស័ព្ទ', f_address: 'អាសយដ្ឋាន', f_address_ph: 'ផ្ទះ ផ្លូវ សង្កាត់ ខណ្ឌ / ខេត្ត',
     f_note: 'ចំណាំ (មិនចាំបាច់)', send: 'ផ្ញើការកម្ម៉ង់', sending: 'កំពុងផ្ញើ…', total: 'សរុប', or: 'ឬ',
-    thanks: 'អរគុណ! យើងបានទទួលការកម្ម៉ង់របស់អ្នកហើយ', thanks2: 'យើងនឹងទូរស័ព្ទទៅលេខ {phone} ឆាប់ៗ ដើម្បីបញ្ជាក់។', ref: 'លេខយោង',
+    thanks: 'អរគុណ! យើងបានទទួលការកម្ម៉ង់របស់អ្នកហើយ', thanks2: 'យើងនឹងទាក់ទងទៅលេខ {phone} ឆាប់ៗ ដើម្បីបញ្ជាក់។', ref: 'លេខយោង',
     order_again: 'កម្ម៉ង់ម្តងទៀត', pick_dl: 'សូមជ្រើសការដឹកជញ្ជូន', bad_phone: 'លេខទូរស័ព្ទមិនត្រឹមត្រូវ',
-    err_send: 'ផ្ញើមិនបាន — សូមទូរស័ព្ទ ឬផ្ញើសារមកយើង', too_many: 'អ្នកបានផ្ញើច្រើនពេក — សូមរង់ចាំបន្តិច ឬទូរស័ព្ទមកយើង',
+    err_send: 'ផ្ញើមិនបាន — សូមផ្ញើសារមកយើងតាម Telegram', too_many: 'អ្នកបានផ្ញើច្រើនពេក — សូមរង់ចាំបន្តិច ឬផ្ញើសារមកយើងតាម Telegram',
   },
   en: {
     search: 'Search products…', all: 'All', in: 'In stock', out: 'Sold out', from: 'from', products: 'products',
-    call: 'Call', off: 'The shop is not open yet.', none: 'No products found', back: 'All products', gone: 'This product is no longer available.',
+    off: 'The shop is not open yet.', none: 'No products found', back: 'All products', gone: 'This product is no longer available.',
     option: 'Choose', qty: 'Quantity', order_tg: 'Order on Telegram', ask_tg: 'Ask on Telegram', order_chat: 'Order in chat',
     copied: 'Message copied — paste it in the chat and send', copied_tg: 'The message is copied too — if the chat is empty, paste it',
     desc: 'Details', pay: '💵 Cash on delivery (COD) or ABA',
@@ -29,9 +29,9 @@ const DICT = {
     delivery: 'Delivery', scope_phnom_penh: 'In Phnom Penh', scope_provinces: 'To provinces', time: 'Delivery time', free: 'Free',
     form_title: 'Delivery details', f_name: 'Name', f_phone: 'Phone', f_address: 'Address', f_address_ph: 'House, street, sangkat, khan / province',
     f_note: 'Note (optional)', send: 'Send order', sending: 'Sending…', total: 'Total', or: 'or',
-    thanks: 'Thank you! We have your order', thanks2: 'We will call you on {phone} soon to confirm.', ref: 'Reference',
+    thanks: 'Thank you! We have your order', thanks2: 'We will contact you on {phone} soon to confirm.', ref: 'Reference',
     order_again: 'Order again', pick_dl: 'Please choose a delivery', bad_phone: 'This phone number is not right',
-    err_send: 'Could not send — please call or message us', too_many: 'Too many orders sent — please wait a little or call us',
+    err_send: 'Could not send — please message us on Telegram', too_many: 'Too many orders sent — please wait a little or message us on Telegram',
   },
 };
 let lang = localStorage.getItem('pys_shop_lang') || 'km';
@@ -59,8 +59,6 @@ function telegramUrl(v) {
   return /^[A-Za-z0-9_]{4,32}$/.test(u) ? `https://t.me/${u}` : '';
 }
 // The shop's phone numbers: "097… / 012…" (any of / , ;).
-const phones = () => String((shop && shop.phone) || '').split(/[/,;]+/).map((x) => x.trim()).filter(Boolean);
-const tel = (ph) => `tel:${ph.replace(/[^\d+]/g, '')}`;
 const shopParts = () => {
   const n = (shop && shop.name) || 'PY Store';
   const [a, ...b] = n.split(/\s+-\s+/);
@@ -75,7 +73,6 @@ const deliveryText = (d) => [t('scope_' + d.scope), timeRange(d.time_from, d.tim
 
 const ICON = {
   tg: '<svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M21.9 4.3 18.7 19.4c-.2 1.1-.9 1.3-1.8.8l-4.9-3.6-2.4 2.3c-.3.3-.5.5-1 .5l.4-5 9.1-8.2c.4-.4-.1-.6-.6-.2L6.2 13 1.4 11.5c-1-.3-1.1-1 .2-1.5L20.5 2.8c.9-.3 1.7.2 1.4 1.5Z"/></svg>',
-  phone: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M22 16.9v3a2 2 0 0 1-2.2 2 19.8 19.8 0 0 1-8.6-3.1 19.5 19.5 0 0 1-6-6A19.8 19.8 0 0 1 2.1 4.2 2 2 0 0 1 4.1 2h3a2 2 0 0 1 2 1.7c.1.9.4 1.8.7 2.7a2 2 0 0 1-.5 2.1L8 9.8a16 16 0 0 0 6 6l1.3-1.3a2 2 0 0 1 2.1-.4c.9.3 1.8.6 2.7.7a2 2 0 0 1 1.7 2Z"/></svg>',
   search: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>',
   chat: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M21 12a8 8 0 0 1-11.6 7.1L3 21l1.9-6.4A8 8 0 1 1 21 12Z"/></svg>',
   send: '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>',
@@ -104,9 +101,8 @@ function chrome() {
   $('#contact').innerHTML = [
     tg ? `<a class="btn light" href="${esc(tg)}" target="_blank" rel="noopener" aria-label="Telegram">${ICON.tg} <span class="tx">Telegram</span></a>` : '',
     !tg && safeUrl(shop.messenger) ? `<a class="btn light" href="${esc(shop.messenger)}" target="_blank" rel="noopener" aria-label="Messenger">${ICON.chat} <span class="tx">Messenger</span></a>` : '',
-    ...phones().map((ph) => `<a class="btn ghost ph" href="${esc(tel(ph))}" aria-label="${esc(ph)}">${ICON.phone} <span class="tx">${esc(ph)}</span></a>`),
   ].join('');
-  $('#foot').innerHTML = `<span>© ${new Date().getFullYear()} ${esc(shop.name || '')}</span><span>${phones().map(esc).join(' · ')}${phones().length ? ' · ' : ''}${esc(t('pay'))}</span>`;
+  $('#foot').innerHTML = `<span>© ${new Date().getFullYear()} ${esc(shop.name || '')}</span><span>${esc(t('pay'))}</span>`;
 }
 
 // ---------- list ----------
@@ -237,7 +233,6 @@ function renderProduct() {
           </form>` : ''}
         <div class="actions">
           ${chat && !current.done ? `${canSend ? `<p class="or"><span>${esc(t('or'))}</span></p>` : ''}<a class="btn big ${tg ? 'tg' : 'primary'}${canSend ? ' alt' : ''}" id="order" href="${esc(chat)}" target="_blank" rel="noopener">${tg ? ICON.tg : ICON.chat} ${esc(t(!inStock ? (tg ? 'ask_tg' : 'order_chat') : tg ? 'order_tg' : 'order_chat'))}</a>` : ''}
-          ${phones().map((ph) => `<a class="btn big outline" href="${esc(tel(ph))}">${ICON.phone} ${esc(t('call'))} ${esc(ph)}</a>`).join('')}
         </div>
         <p class="pay">${esc(t('pay'))}</p>
         ${p.description ? `<div class="desc"><h2>${esc(t('desc'))}</h2><p>${esc(p.description)}</p></div>` : ''}
@@ -350,8 +345,7 @@ function hit(e, p = 0) {
 }
 document.addEventListener('click', (e) => {
   const p = current ? current.p.id : 0;
-  if (e.target.closest('a[href^="tel:"]')) hit('call', p);
-  else if (e.target.closest('#order, a[href*="t.me/"], a[href*="m.me/"], a[href*="messenger.com"], a[href*="facebook.com"]')) hit('chat', p);
+  if (e.target.closest('#order, a[href*="t.me/"], a[href*="m.me/"], a[href*="messenger.com"], a[href*="facebook.com"]')) hit('chat', p);
 });
 
 async function route() {

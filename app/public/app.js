@@ -1842,8 +1842,9 @@ async function viewMoney(v) {
 }
 
 // ---------- online shop activity (owner): anonymous daily counts sent by the public shop ----------
-const SHOP_EV = [['visit', 'shop_visits'], ['view', 'shop_views'], ['chat', 'shop_chats'], ['call', 'shop_calls'], ['order', 'shop_orders']];
-// One product: views · chats · calls · orders
+// The shop has no call buttons (Telegram only), so 'call' counts are no longer shown.
+const SHOP_EV = [['visit', 'shop_visits'], ['view', 'shop_views'], ['chat', 'shop_chats'], ['order', 'shop_orders']];
+// One product: views · chats · orders
 const shopStatsLine = (s) => SHOP_EV.slice(1).map(([k, l]) => `${s[k] || 0} ${t(l)}`).join(' · ');
 async function moneyShop(mv, q) {
   const days = [7, 30, 90].includes(+q.days) ? +q.days : 30;

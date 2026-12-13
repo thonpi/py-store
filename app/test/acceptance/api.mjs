@@ -215,7 +215,8 @@ r = await S.get('/api/categories'); ok('staff can read categories', Array.isArra
 r = await O.post('/api/products', { name_km: 'កាសឥតខ្សែ', name_en: 'Earbuds', category_id: phone, variants: [{ option: 'White', weight_g: 80 }] }); const earbuds = r.data.id;
 r = await O.patch('/api/products/' + earbuds, { variants: [{ id: (await O.get('/api/products/' + earbuds)).data.variants[0].id, retail_price: 12 }] });
 r = await O.get('/api/categories'); ok('product count per category', r.data.find((c) => c.id === phone).products === 1 && r.data.find((c) => c.id === elec).children === 1, r.data);
-r = await X.get('/api/public/catalog'); ok('catalogue sends categories with parent and English name', r.data.categories.some((c) => c.id === phone && c.parent_id === elec && c.name_en === 'Phone accessories'), r.data.categories);
+r = await X.get('/api/public/catalog'); ok('catalogue sends no shop phone (Telegram only)', r.data.shop.phone === undefined);
+ok('catalogue sends categories with parent and English name', r.data.categories.some((c) => c.id === phone && c.parent_id === elec && c.name_en === 'Phone accessories'), r.data.categories);
 r = await O.del('/api/categories/' + phone); ok('delete in-use category refused', r.status === 409 && r.data.products === 1, r);
 r = await O.del('/api/categories/' + elec); ok('delete parent with sub-categories refused', r.status === 409 && r.data.children === 1, r);
 r = await O.del(`/api/categories/${phone}?move_to=${perf}`); ok('move products then delete', r.data.moved === 1, r);
@@ -513,9 +514,9 @@ await hitIt({ e: 'view', p: 1 });                      // hidden product
 await O.patch('/api/products/1', { public: true });
 const st1 = (await O.get('/api/shop-stats?days=7')).data;
 const dd = Object.fromEntries(['visit', 'view', 'chat', 'call', 'order'].map((k) => [k, st1.totals[k] - st0.totals[k]]));
-ok('only real visits counted (no bots, unknown or hidden products, no made-up orders)', dd.visit === 1 && dd.view === 1 && dd.chat === 1 && dd.call === 2 && dd.order === 0, dd);
+ok('only real visits counted (no bots, unknown or hidden products, no made-up orders, no calls)', dd.visit === 1 && dd.view === 1 && dd.chat === 1 && dd.call === 0 && dd.order === 0, dd);
 const sp1 = st1.products.find((p) => p.id === 1);
-ok('per product: views, chats, calls', sp1 && sp1.view >= 1 && sp1.chat >= 1 && sp1.call >= 1, sp1);
+ok('per product: views and chats', sp1 && sp1.view >= 1 && sp1.chat >= 1, sp1);
 ok('one row per day, the last is today', st1.by_day.length === 7 && st1.by_day[6].day === st1.to && st1.by_day[6].view >= 1, st1.by_day.at(-1));
 ok('days other than 7/30/90 fall back to 30', (await O.get('/api/shop-stats?days=5')).data.by_day.length === 30);
 r = await S.get('/api/shop-stats'); ok('staff cannot see shop activity', r.status === 403, r.status);

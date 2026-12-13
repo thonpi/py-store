@@ -70,6 +70,7 @@ npm run backup -- --local                  # export the database to backups/ (wi
   `products.public = 1`. It may show names, photos (`product_photos`, first = cover = `products.photo_key`), the description
   (`products.notes`), retail prices and **in stock / sold out only** — never stock counts, cost, suppliers, receipts, incoming
   batches or arrival dates (also not in the post text). "Order on Telegram" opens the `shop_telegram` chat with the order written.
+  No phone numbers or call buttons on the shop (PYS-43): customers reach the shop by Telegram or the Send order form.
   An option written "Black / White" is one variant (one price, one stock) shown as separate choices (`optionParts` in `ui.js`).
   Delivery options are the owner's list (`delivery_options`: In Phnom Penh with a time window, or To provinces), ticked per product.
   **Send order** (`POST /api/public/orders`): the Worker re-checks product, variant, price and delivery, keeps it in `web_orders`

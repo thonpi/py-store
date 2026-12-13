@@ -938,6 +938,18 @@
       "description": "",
       "subtasks": [],
       "created": "2026-12-13"
+    },
+    {
+      "key": "PYS-43",
+      "epic": "P3",
+      "type": "change",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Public shop: Telegram only, no phone numbers or call buttons (header, product page, footer, shop data, Store data); call taps dropped from the activity report",
+      "description": "",
+      "subtasks": [],
+      "created": "2026-12-13"
     }
   ],
   "questions": [
@@ -1082,6 +1094,14 @@
     {
       "date": "2026-12-13",
       "text": "PYS-42 deployed (19c6e35f): /shop served by the Worker with per-page title, description, Open Graph, schema.org Product/Store; robots.txt; sitemap.xml; og.png. Tests 8 / 287 / 156."
+    },
+    {
+      "date": "2026-12-13",
+      "text": "PYS-43 built: shop is Telegram-only (no phones / call buttons). Tests 8 / 288 / 156. Not deployed."
+    },
+    {
+      "date": "2026-12-13",
+      "text": "PYS-43 deployed (3a3a2861)."
     }
   ]
 }
