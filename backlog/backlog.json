@@ -950,6 +950,18 @@
       "description": "",
       "subtasks": [],
       "created": "2026-12-13"
+    },
+    {
+      "key": "PYS-44",
+      "epic": "P3",
+      "type": "change",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Copy post text: Telegram link instead of the shop phone",
+      "description": "",
+      "subtasks": [],
+      "created": "2026-12-13"
     }
   ],
   "questions": [
@@ -1102,6 +1114,10 @@
     {
       "date": "2026-12-13",
       "text": "PYS-43 deployed (3a3a2861)."
+    },
+    {
+      "date": "2026-12-13",
+      "text": "PYS-44 deployed (9b72df10): Copy post text uses the Telegram link, no phone. Tests 8 / 288 / 157."
     }
   ]
 }

@@ -164,6 +164,14 @@ ok('product: photo manager with the cover', (await o.$$('#photos figure')).lengt
 ok('product: description is a text area with the note', (await o.$eval('textarea[name=notes]', (e) => e.value)).includes('Waterproof'));
 ok('product: show-on-shop switch ticked', await o.$eval('input[name=public]', (e) => e.checked));
 ok('product: delivery tick boxes, no 1688 link box', (await o.$$('input[name=delivery_id]')).length >= 2 && !(await o.$('input[name=source_url]')));
+// Post text: Telegram link only, never the shop phone (the setting may be written "@name").
+await o.evaluate(() => fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ shop_phone: '097 000 0001', shop_telegram: '@pystore_test' }) }));
+await o.reload(); await o.waitForSelector('#post');
+await o.evaluate(() => { window.__post = ''; navigator.clipboard.writeText = async (x) => { window.__post = x; }; });
+await o.click('#post');
+const post = await o.evaluate(() => window.__post);
+ok('post text: Telegram link, no phone number', post.includes('💬 Telegram: https://t.me/pystore_test') && !post.includes('097 000 0001') && !post.includes('📞'), post);
+await o.evaluate(() => fetch('/api/settings', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ shop_telegram: 'https://t.me/pystore_test' }) }));
 await visit(o, '#/delivery');
 ok('delivery options screen: rows with area, time, fee', (await o.$$('#dlt tr[data-id]')).length >= 3 && !!(await o.$('#dlt input[type=time]')));
 // Added on the screen itself (a delivery option has no name field).

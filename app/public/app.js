@@ -1036,7 +1036,16 @@ function batchesCard(p) {
     </div>`).join('')}</div></div>`;
 }
 
+// The shop Telegram setting may be "@name", "name", "t.me/name" or a full link: always give a link people can tap.
+const tgLink = (v) => {
+  const x = String(v || '').trim();
+  if (!x) return '';
+  if (/^https?:\/\//i.test(x)) return x;
+  return 'https://t.me/' + x.replace(/^@/, '').replace(/^(www\.)?t(elegram)?\.me\//i, '');
+};
+
 // Khmer caption for a Facebook / TikTok / Khmer24 post: name, each variant's price in $ and ៛, availability, contact.
+// Contact is the shop's Telegram link only (no phone numbers, PYS-44).
 function postText(p) {
   const live = p.variants.filter((x) => x.active && x.retail_price > 0);
   const tag = (s) => '#' + String(s || '').replace(/[^\p{L}\p{M}\p{N}]+/gu, '');
@@ -1050,8 +1059,7 @@ function postText(p) {
     '',
     ...(S.delivery || []).filter((d) => d.active && (p.delivery_ids || []).includes(d.id)).map((d) => `🚚 ${deliveryLine(d, 'km')}`),
     '💵 ទូទាត់ពេលទទួលទំនិញ (COD) ឬ ABA',
-    s.shop_phone ? `📞 ${s.shop_phone}` : null,
-    s.shop_telegram ? `💬 ${s.shop_telegram}` : null,
+    s.shop_telegram ? `💬 Telegram: ${tgLink(s.shop_telegram)}` : null,
     s.catalog_enabled === '1' ? `🛍️ ${location.origin}/shop${p.public === 0 ? '' : '?p=' + p.id}` : null,
     '',
     [tag(shopParts()[0]), tag(catById(p.category_id)?.name), tag(p.name_km), '#ទំនិញល្អតម្លៃថោក', '#Cambodia'].filter((x) => x.length > 1).join(' '),
