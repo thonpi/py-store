@@ -34,7 +34,7 @@ async function visit(page, hash) {
 const OWNER = ['#/', '#/orders', '#/orders/new', '#/orders/1', '#/orders/1/items', '#/orders/1/invoice', '#/orders/1/invoice?lang=en',
   '#/products', '#/products/1', '#/products/new', '#/purchases', '#/purchases/new', '#/purchases/1', '#/purchases/2/edit',
   '#/customers', '#/customers/1', '#/money?tab=cod', '#/money?tab=expenses', '#/money?tab=pnl', '#/money?tab=stock',
-  '#/settings', '#/categories', '#/categories?edit=new', '#/cost-types', '#/delivery', '#/pricelist', '#/pricelist?tier=wholesale', '#/labels'];
+  '#/settings', '#/categories', '#/categories?edit=new', '#/cost-types', '#/delivery', '#/money?tab=shop', '#/pricelist', '#/pricelist?tier=wholesale', '#/labels'];
 const STAFF = ['#/', '#/orders', '#/orders/new', '#/orders/2', '#/products', '#/products/1', '#/customers', '#/customers/1',
   '#/settings', '#/pricelist', '#/labels', '#/money'];
 
@@ -268,6 +268,15 @@ ok('shop (phone): search bar sticks just under the header', await p.evaluate(asy
 await p.goto(B + '/shop?p=1'); await p.waitForSelector('.info h1');
 ok('shop: a call button for each shop number', (await p.$$('.actions a[href^="tel:"]')).length === 2);
 await p.goto(B + '/shop?p=999999');
+// The owner's report shows what the shop pages above counted (each kind once per visit).
+await visit(o, '#/money?tab=shop&days=7');
+ok('shop activity: tiles, bars and the product table', await o.$$eval('#shopstats .stat', (x) => x.length) === 5
+  && await o.$$eval('.sbars .sb', (x) => x.length) === 7 && !!(await o.$('#shopprod tr[data-p="1"]')));
+ok('shop activity: product views counted from the shop pages', +(await o.textContent('#shopstats [data-ev=view] .value')) >= 1
+  && +(await o.textContent('#shopstats [data-ev=chat] .value')) >= 1);
+await visit(o, '#/products/1');
+ok('product page: owner sees 30 days on the shop', /\d/.test((await o.textContent('#pshop').catch(() => '')) || ''));
+
 await p.waitForTimeout(800);
 ok('shop: unknown product says it is gone', !!(await p.$('.empty')) && !!(await p.$('#back')));
 ok('shop page: no errors', !perr.length, perr);

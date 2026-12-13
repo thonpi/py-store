@@ -914,6 +914,18 @@
       "description": "",
       "subtasks": [],
       "created": "2026-12-13"
+    },
+    {
+      "key": "PYS-41",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Online shop activity: anonymous daily counts of shop visits, product views, chat and call taps and website orders; owner report in Money & reports, per-product line, morning summary",
+      "description": "",
+      "subtasks": [],
+      "created": "2026-12-13"
     }
   ],
   "questions": [
@@ -1050,6 +1062,10 @@
     {
       "date": "2026-12-13",
       "text": "PYS-40 fix: delivery options screen refused every new row (row editor required a name field). Deployed f1253aa7. Tests 8 / 263 / 151."
+    },
+    {
+      "date": "2026-12-13",
+      "text": "PYS-41 built and deployed (629beff7): shop_stats (migration 0011, after backup py-store-2026-12-13-pre0011.sql), /api/public/hit, owner report Money & reports → Online shop. Tests 8 / 273 / 156."
     }
   ]
 }

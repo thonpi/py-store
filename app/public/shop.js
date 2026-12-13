@@ -339,12 +339,28 @@ async function loadCatalog() {
   return D;
 }
 
+// Shop activity for the owner's report: anonymous counts, each kind once per visit.
+function hit(e, p = 0) {
+  const key = `pys_hit_${e}_${p}`;
+  try { if (sessionStorage.getItem(key)) return; sessionStorage.setItem(key, '1'); } catch { /* private mode: count anyway */ }
+  const data = JSON.stringify({ e, p });
+  if (!(navigator.sendBeacon && navigator.sendBeacon('/api/public/hit', new Blob([data], { type: 'application/json' })))) {
+    fetch('/api/public/hit', { method: 'POST', headers: { 'content-type': 'application/json' }, body: data, keepalive: true }).catch(() => {});
+  }
+}
+document.addEventListener('click', (e) => {
+  const p = current ? current.p.id : 0;
+  if (e.target.closest('a[href^="tel:"]')) hit('call', p);
+  else if (e.target.closest('#order, a[href*="t.me/"], a[href*="m.me/"], a[href*="messenger.com"], a[href*="facebook.com"]')) hit('chat', p);
+});
+
 async function route() {
   const id = productId();
   if (!id) {
     if (!(await loadCatalog())) { chrome(); $('#shop').innerHTML = `<p class="empty">${esc(t('off'))}</p>`; return; }
     chrome();
     renderList();
+    hit('visit');
     return;
   }
   const [r] = await Promise.all([fetch('/api/public/products/' + id), loadCatalog()]);
@@ -363,6 +379,8 @@ async function route() {
   chrome();
   renderProduct();
   window.scrollTo(0, 0);
+  hit('visit');
+  hit('view', p.id);
 }
 
 function go(url) {

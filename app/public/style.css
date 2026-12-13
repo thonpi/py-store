@@ -53,6 +53,11 @@ main { padding: 1.25rem; max-width: 1150px; width: 100%; }
 .stat .label { color: var(--muted); font-size: .85rem; }
 .stat .value { font-size: 1.5rem; font-weight: 800; font-family: 'Inter', sans-serif; }
 .stat .sub { font-size: .85rem; color: var(--muted); }
+/* Online shop activity: small tiles (two per row on a phone), one bar per day. */
+.sgrid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.sbars { display: flex; align-items: flex-end; gap: 2px; height: 120px; margin: .75rem 0 .35rem; }
+.sbars .sb { flex: 1; min-width: 0; height: 100%; display: flex; align-items: flex-end; }
+.sbars .sb i { display: block; width: 100%; min-height: 2px; background: var(--accent); border-radius: 3px 3px 0 0; }
 .table-wrap { overflow-x: auto; -webkit-overflow-scrolling: touch; }
 table { width: 100%; border-collapse: collapse; }
 th, td { text-align: left; padding: .55rem .5rem; border-bottom: 1px solid var(--line); vertical-align: middle; }

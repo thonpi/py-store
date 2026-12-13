@@ -75,4 +75,7 @@ npm run backup -- --local                  # export the database to backups/ (wi
   **Send order** (`POST /api/public/orders`): the Worker re-checks product, variant, price and delivery, keeps it in `web_orders`
   and sends it through the bot to `order_chat_id` (else the alerts chat); limited per phone (3 / 10 min) and per connection
   (20 / hour); a hidden `website` field traps bots. It does not create an order in the app: staff call back and enter it.
+  **Shop activity** (`shop_stats`, PYS-41): anonymous daily counts per product of visit / view / chat / call / order, sent by
+  `shop.js` once per kind per visit (`POST /api/public/hit`) and `order` by the Worker; no names, phones, IPs or cookies.
+  Owner only: Money & reports → Online shop, a line on the product page, one line in the morning summary. Kept ~13 months.
   Brand files and guide: `sales/brand/` (not in git).

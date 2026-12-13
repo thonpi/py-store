@@ -3,9 +3,9 @@ Resume PY Store (folder: P Work/PY-Store).
 **Read first:** `PY-Store/CLAUDE.md` (now has UI rules from the owner), then `node backlog/board.mjs`.
 
 ## Where things stand
-- **Live:** https://store.pydigital.dev, last deployed 2026-12-13 (version f1253aa7; delivery screen save fix).
+- **Live:** https://store.pydigital.dev, last deployed 2026-12-13 (version 629beff7, PYS-41 shop activity).
   - D1 `py-store` and R2 `py-store-photos`, both APAC
-  - migrations 0001–0010 applied (0010 on 2026-12-13 after backup `app/backups/py-store-2026-12-13-pre0010.sql`; 0009 after backup `app/backups/py-store-2026-12-12-pre0009.sql`; 0008 after `py-store-2026-12-11-pre0008.sql`) (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
+  - migrations 0001–0011 applied (0011 after backup `app/backups/py-store-2026-12-13-pre0011.sql`; 0010 on 2026-12-13 after backup `app/backups/py-store-2026-12-13-pre0010.sql`; 0009 after backup `app/backups/py-store-2026-12-12-pre0009.sql`; 0008 after `py-store-2026-12-11-pre0008.sql`) (0007 on 2026-12-11, after backup `app/backups/py-store-2026-12-11.sql`)
   - owner account created
   - Telegram bot secret set and chat connected; 08:00 summary cron active
   - first live backup: `app/backups/py-store-2026-12-10.sql` (kept out of git)

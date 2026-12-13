@@ -902,7 +902,9 @@ async function viewProduct(v, id) {
       <td class="small muted hide-sm">${esc(m.user_name || '')}</td></tr>`).join('')}</table></div>` : `<p class="muted">${esc(t('no_data'))}</p>`}
   </div>`;
 
-  v.innerHTML = `<div class="stack">${head}${edit ? infoForm : infoView}${edit && !isNew ? photosCard(p) : ''}${stockPanel}</div>`;
+  const shopLine = p.shop_stats && S.settings.catalog_enabled === '1'
+    ? `<p class="small muted" id="pshop">🛍️ ${esc(t('shop_last30'))}: ${esc(shopStatsLine(p.shop_stats))} · <a href="#/money?tab=shop">${esc(t('tab_shop'))}</a></p>` : '';
+  v.innerHTML = `<div class="stack">${head}${shopLine}${edit ? infoForm : infoView}${edit && !isNew ? photosCard(p) : ''}${stockPanel}</div>`;
   bindRowLinks(v);
   if (!isNew) $('#post').onclick = async () => {
     const text = postText(p);
@@ -1817,7 +1819,7 @@ function bindPw() {
 
 // ---------- money (owner): COD settlement, expenses, profit & loss, stock report ----------
 const EXPENSE_CATS = ['ads_facebook', 'ads_tiktok', 'ads_khmer24', 'packaging', 'delivery', 'rent', 'salary', 'utilities', 'platform_fees', 'other'];
-const MONEY_TABS = ['cod', 'expenses', 'pnl', 'stock'];
+const MONEY_TABS = ['cod', 'expenses', 'pnl', 'stock', 'shop'];
 const moneyTabs = () => MONEY_TABS.filter((k) => owner() || (k === 'cod' && can('cod_settle')) || (k === 'expenses' && can('expense_add')));
 const thisMonth = () => todayYMD().slice(0, 7);
 const ageDays = (sql) => Math.floor((Date.now() - parseDate(sql)) / 86400e3);
@@ -1835,7 +1837,34 @@ async function viewMoney(v) {
   if (tab === 'cod') return moneyCod(mv, q);
   if (tab === 'expenses') return moneyExpenses(mv, q);
   if (tab === 'pnl') return moneyPnl(mv, q);
+  if (tab === 'shop') return moneyShop(mv, q);
   return moneyStock(mv);
+}
+
+// ---------- online shop activity (owner): anonymous daily counts sent by the public shop ----------
+const SHOP_EV = [['visit', 'shop_visits'], ['view', 'shop_views'], ['chat', 'shop_chats'], ['call', 'shop_calls'], ['order', 'shop_orders']];
+// One product: views · chats · calls · orders
+const shopStatsLine = (s) => SHOP_EV.slice(1).map(([k, l]) => `${s[k] || 0} ${t(l)}`).join(' · ');
+async function moneyShop(mv, q) {
+  const days = [7, 30, 90].includes(+q.days) ? +q.days : 30;
+  const r = await api('/api/shop-stats?days=' + days);
+  const max = Math.max(1, ...r.by_day.map((d) => d.view));
+  const tip = (d) => `${d.day}: ` + SHOP_EV.map(([k, l]) => `${d[k]} ${t(l)}`).join(' · ');
+  mv.innerHTML = `<div class="stack" id="shopstats">
+    <div class="chips">${[7, 30, 90].map((n) => `<a class="chip ${n === days ? 'on' : ''}" href="#/money?tab=shop&days=${n}">${esc(t('n_days').replace('{n}', n))}</a>`).join('')}</div>
+    ${S.settings.catalog_enabled === '1' ? '' : `<p class="small warn">${esc(t('shop_is_off'))} <a href="#/settings">${esc(t('nav_settings'))}</a></p>`}
+    <div class="grid sgrid">${SHOP_EV.map(([k, l]) => `<div class="card stat" data-ev="${k}"><div class="label">${esc(t(l))}</div><div class="value">${r.totals[k]}</div></div>`).join('')}</div>
+    <p class="hint">${esc(t('shop_stats_help'))}</p>
+    <div class="card"><div class="spread"><h2>${esc(t('shop_by_day'))}</h2><span class="small muted">${esc(t('shop_bars'))}</span></div>
+      <div class="sbars">${r.by_day.map((d) => `<div class="sb" title="${esc(tip(d))}" aria-label="${esc(tip(d))}"><i style="height:${Math.round((d.view / max) * 100)}%"></i></div>`).join('')}</div>
+      <div class="spread small muted"><span class="num">${esc(r.from)}</span><span class="num">${esc(r.to)}</span></div></div>
+    <div class="card" style="padding:0"><h2 style="padding:1rem 1rem 0">${esc(t('shop_by_product'))}</h2>
+      ${r.products.length ? `<div class="table-wrap"><table id="shopprod"><tr><th>${esc(t('product'))}</th>${SHOP_EV.slice(1).map(([, l]) => `<th class="num">${esc(t(l))}</th>`).join('')}</tr>
+      ${r.products.map((p) => `<tr data-p="${p.id}"><td><a class="row nowrap" href="#/products/${p.id}" style="text-decoration:none">${photo(p.photo_key, 'thumb')}<span>${esc(pname(p))}
+        ${p.public === 0 || !p.active ? `<span class="badge">${esc(t('hidden_from_shop'))}</span>` : ''}</span></a></td>
+        ${SHOP_EV.slice(1).map(([k]) => `<td class="num">${p[k]}</td>`).join('')}</tr>`).join('')}</table></div>`
+      : `<p class="muted" style="padding:0 1rem 1rem">${esc(t('shop_no_data'))}</p>`}</div>
+  </div>`;
 }
 
 async function moneyCod(mv, q) {

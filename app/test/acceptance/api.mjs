@@ -496,6 +496,36 @@ await O.put('/api/settings', { order_chat_id: '' });
 r = await order({ phone: '016333222', name: 'Vanna' }); ok('no order chat → the alerts chat is used', r.status === 200 && tgLast().chat_id !== '-100777', tgLast());
 // Product 1 keeps "Black / White" so the screen test sees the choices split.
 
+section = '22 Online shop activity (anonymous counts)';
+const st0 = (await O.get('/api/shop-stats?days=7')).data;
+ok('website orders are counted', st0.totals.order >= 1 && st0.products.find((p) => p.id === 1)?.order >= 1, st0.totals);
+const hitIt = (b, ua) => fetch(`${B}/api/public/hit`, { method: 'POST', headers: { 'content-type': 'application/json', ...(ua ? { 'user-agent': ua } : {}) }, body: JSON.stringify(b) });
+for (const b of [{ e: 'visit' }, { e: 'view', p: 1 }, { e: 'chat', p: 1 }, { e: 'call', p: 1 }, { e: 'call' }]) r = await hitIt(b);
+ok('a hit answers with nothing', r.status === 204, r.status);
+await hitIt({ e: 'view', p: 999999 });                 // unknown product
+await hitIt({ e: 'view' });                            // a view needs a product
+await hitIt({ e: 'order', p: 1 });                     // orders are counted by the server only
+await hitIt({ e: 'nonsense', p: 1 });
+await hitIt({ e: 'view', p: 1 }, 'Mozilla/5.0 (compatible; Googlebot/2.1)');
+await hitIt({ e: 'view', p: 1 }, 'facebookexternalhit/1.1');
+await O.patch('/api/products/1', { public: false });
+await hitIt({ e: 'view', p: 1 });                      // hidden product
+await O.patch('/api/products/1', { public: true });
+const st1 = (await O.get('/api/shop-stats?days=7')).data;
+const dd = Object.fromEntries(['visit', 'view', 'chat', 'call', 'order'].map((k) => [k, st1.totals[k] - st0.totals[k]]));
+ok('only real visits counted (no bots, unknown or hidden products, no made-up orders)', dd.visit === 1 && dd.view === 1 && dd.chat === 1 && dd.call === 2 && dd.order === 0, dd);
+const sp1 = st1.products.find((p) => p.id === 1);
+ok('per product: views, chats, calls', sp1 && sp1.view >= 1 && sp1.chat >= 1 && sp1.call >= 1, sp1);
+ok('one row per day, the last is today', st1.by_day.length === 7 && st1.by_day[6].day === st1.to && st1.by_day[6].view >= 1, st1.by_day.at(-1));
+ok('days other than 7/30/90 fall back to 30', (await O.get('/api/shop-stats?days=5')).data.by_day.length === 30);
+r = await S.get('/api/shop-stats'); ok('staff cannot see shop activity', r.status === 403, r.status);
+ok('owner sees 30 days on the product', (await O.get('/api/products/1')).data.shop_stats?.view >= 1);
+ok('staff product page has no shop activity', (await S.get('/api/products/1')).data.shop_stats === undefined);
+await O.put('/api/settings', { catalog_enabled: '0' });
+await hitIt({ e: 'visit' });
+ok('nothing counted while the shop is off', (await O.get('/api/shop-stats?days=7')).data.totals.visit === st1.totals.visit);
+await O.put('/api/settings', { catalog_enabled: '1' });
+
 const failed = results.filter((x) => !x.pass);
 let last = '';
 for (const x of results) { if (x.s !== last) console.log('\n' + (last = x.s)); console.log(`  ${x.pass ? '✓' : '✗'} ${x.name}${x.pass ? '' : '  → ' + JSON.stringify(x.info).slice(0, 300)}`); }

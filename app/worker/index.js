@@ -551,6 +551,8 @@ route('GET', '/api/products/:id', async ({ env, user, params }) => {
     out.lots = lots.map(({ unit_cost, ...l }) => l);
     out.moves = moves.map(({ unit_cost, ...m }) => m);
     delete out.source_url, delete out.supplier_id, delete out.supplier_name;
+  } else {
+    out.shop_stats = await productShopStats(env, id, 30);
   }
   return json(out);
 });
@@ -1666,6 +1668,9 @@ export async function dailyDigest(env) {
     `☀️ ${settings.shop_name || 'PY Store'} · ${today}`,
     `ម្សិលមិញ: ${y.n} កម្ម៉ង់ · $${Number(y.sales).toFixed(2)}`,
   ];
+  const web = Object.fromEntries((await env.DB.prepare('SELECT event, SUM(n) AS n FROM shop_stats WHERE day = ? GROUP BY event').bind(yesterday).all())
+    .results.map((r) => [r.event, r.n]));
+  if (Object.keys(web).length) lines.push(`🌐 ហាងអនឡាញ: ${web.visit || 0} ចូលហាង · ${web.view || 0} មើលទំនិញ · ${web.chat || 0} ចុចឆាត · ${web.call || 0} ចុចហៅ · ${web.order || 0} កម្ម៉ង់`);
   if (open.results.length) lines.push(`ត្រូវធ្វើ: ${open.results.map((r) => `${st[r.status]} ${r.n}`).join(' · ')}`);
   if (risk.length) lines.push('', '📦 ស្តុកត្រូវតាមដាន:', ...risk.map((v) => `• ${v.name_km} ${v.option || ''}: នៅសល់ ${v.stock}${v.runs_out_before_eta ? ` · អស់មុនទំនិញមកដល់ (${v.next_eta})` : ''}`));
   if (eta.results.length) lines.push('', '🚚 ទំនិញត្រូវមកដល់:', ...eta.results.map((p) => `• ${p.code} · ${p.eta}${p.eta < today ? ' (យឺត)' : ''}`));
@@ -1750,6 +1755,55 @@ route('GET', '/api/public/products/:id', async ({ env, params }) => {
     200, { 'cache-control': 'public, max-age=60' });
 }, 'public');
 
+// ----- shop activity (PYS-41): anonymous daily counts; nothing personal is stored -----
+const SHOP_EVENTS = ['visit', 'view', 'chat', 'call', 'order'];
+const BOT_UA = /bot|crawl|spider|slurp|preview|facebookexternalhit|curl|wget|python|httpclient|go-http/i;
+const blankStats = () => Object.fromEntries(SHOP_EVENTS.map((k) => [k, 0]));
+async function countShop(env, event, productId = 0) {
+  await env.DB.prepare(`INSERT INTO shop_stats (day, product_id, event, n) VALUES (?, ?, ?, 1)
+    ON CONFLICT (day, product_id, event) DO UPDATE SET n = n + 1`).bind(todayPP(), productId, event).run();
+}
+async function productShopStats(env, productId, days) {
+  const { results } = await env.DB.prepare('SELECT event, SUM(n) AS n FROM shop_stats WHERE product_id = ? AND day >= ? GROUP BY event')
+    .bind(productId, addDays(todayPP(), -(days - 1))).all();
+  return { days, ...blankStats(), ...Object.fromEntries(results.map((r) => [r.event, r.n])) };
+}
+
+// The shop page reports what a visitor did; the browser sends each kind once per visit. Orders are counted by the server.
+route('POST', '/api/public/hit', async ({ req, env }) => {
+  const none = new Response(null, { status: 204 });
+  const b = await body(req).catch(() => ({}));
+  const e = str(b.e), pid = int(b.p) || 0;
+  if (!SHOP_EVENTS.includes(e) || e === 'order' || BOT_UA.test(req.headers.get('user-agent') || '')) return none;
+  if (!(await catalogOn(env))) return none;
+  if (pid) {
+    if (!(await env.DB.prepare('SELECT 1 FROM products WHERE id = ? AND active = 1 AND public = 1').bind(pid).first())) return none;
+  } else if (e === 'view') return none;
+  await countShop(env, e, pid);
+  return none;
+}, 'public');
+
+// Owner report: totals, every day of the period, and each product.
+route('GET', '/api/shop-stats', async ({ env, url }) => {
+  const days = [7, 30, 90].includes(int(url.searchParams.get('days'))) ? int(url.searchParams.get('days')) : 30;
+  const to = todayPP(), from = addDays(to, -(days - 1));
+  const [{ results: byDay }, { results: byProduct }] = await Promise.all([
+    env.DB.prepare('SELECT day, event, SUM(n) AS n FROM shop_stats WHERE day >= ? GROUP BY day, event').bind(from).all(),
+    env.DB.prepare(`SELECT s.product_id AS id, p.name_km, p.name_en, p.photo_key, p.public, p.active, s.event, SUM(s.n) AS n
+      FROM shop_stats s JOIN products p ON p.id = s.product_id WHERE s.day >= ? AND s.product_id > 0 GROUP BY s.product_id, s.event`).bind(from).all(),
+  ]);
+  const totals = blankStats();
+  const daysOut = Array.from({ length: days }, (_, i) => ({ day: addDays(from, i), ...blankStats() }));
+  const at = Object.fromEntries(daysOut.map((d, i) => [d.day, i]));
+  for (const r of byDay) { totals[r.event] += r.n; if (at[r.day] != null) daysOut[at[r.day]][r.event] += r.n; }
+  const prods = {};
+  for (const r of byProduct) {
+    (prods[r.id] ||= { id: r.id, name_km: r.name_km, name_en: r.name_en, photo_key: r.photo_key, public: r.public, active: r.active, ...blankStats() })[r.event] += r.n;
+  }
+  const products = Object.values(prods).sort((a, b) => b.view - a.view || b.order - a.order || a.id - b.id);
+  return json({ days, from, to, totals, by_day: daysOut, products });
+}, 'owner');
+
 // An order sent from a product page: checked against the shop's own prices and delivery options, kept in web_orders,
 // and sent to the shop's Telegram chat for staff to call the customer back. Limited per connection and per phone.
 const DELIVERY_KM = { phnom_penh: 'ក្នុងភ្នំពេញ', provinces: 'ទៅខេត្ត' };
@@ -1789,6 +1843,7 @@ route('POST', '/api/public/orders', async ({ req, env }) => {
   const wo = await env.DB.prepare(`INSERT INTO web_orders (product_id, variant_id, option, qty, unit_price, delivery_option_id, name, phone, address, note, ip)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id`).bind(p.id, v.id, option, qty, v.retail_price, d ? d.id : null, name, phone, address, note, ip).first();
   await env.DB.prepare(`DELETE FROM web_orders WHERE created_at < datetime('now', '-180 days')`).run();
+  await countShop(env, 'order', p.id);
   const total = r2(v.retail_price * qty);
   const rate = num(s.khr_rate) || 4000;
   const text = [
@@ -1875,6 +1930,7 @@ export default {
     ctx.waitUntil(backupToR2(env)
       .catch((e) => (console.error('backup failed', e), tgSend(env, `⚠️ ការបម្រុងទុកទិន្នន័យប្រចាំយប់មិនបានសម្រេច · Nightly backup failed: ${e.message}`).catch(() => {})))
       .then(() => dailyDigest(env)).then((text) => tgSend(env, text)));
+    ctx.waitUntil(env.DB.prepare('DELETE FROM shop_stats WHERE day < ?').bind(addDays(todayPP(), -400)).run());
   },
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
