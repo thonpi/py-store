@@ -628,7 +628,7 @@ route('PATCH', '/api/products/:id', async ({ req, env, params }) => {
 }, 'owner');
 
 // Product photos: several per product, in order; the first is the cover (products.photo_key).
-const MAX_PHOTOS = 10;
+const MAX_PHOTOS = 20;
 async function syncCover(env, productId) {
   await env.DB.prepare('UPDATE products SET photo_key = (SELECT key FROM product_photos WHERE product_id = ? ORDER BY sort, id LIMIT 1) WHERE id = ?')
     .bind(productId, productId).run();

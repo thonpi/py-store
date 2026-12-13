@@ -427,8 +427,8 @@ r = await O.del(`/api/products/1/photos/${ph2.id}`); ok('removing the cover make
 r = await fetch(`${B}/pub/photo/${second.key}`); ok('removed photo is gone', r.status === 404, r.status);
 r = await O.del(`/api/products/1/photos/${ph2.id}`); ok('removing twice → 404', r.status === 404, r.status);
 r = await O.put('/api/products/1/photos/order', { ids: [999999] }); ok("other products' photo ids ignored in reorder", r.data.photo_key === firstKey, r);
-for (let i = 0; i < 9; i++) await O.postRaw('/api/products/1/photos', PHOTO);
-r = await O.postRaw('/api/products/1/photos', PHOTO); ok('at most 10 photos', r.status === 400 && r.data.error === 'too_many_photos', r);
+for (let i = 0; i < 19; i++) await O.postRaw('/api/products/1/photos', PHOTO);
+r = await O.postRaw('/api/products/1/photos', PHOTO); ok('at most 20 photos', r.status === 400 && r.data.error === 'too_many_photos', r);
 for (const ph of (await O.get('/api/products/1')).data.photos.slice(1)) await O.del(`/api/products/1/photos/${ph.id}`);
 r = await O.get('/api/products/1'); ok('extra photos removed, cover kept', r.data.photos.length === 1 && r.data.photo_key === firstKey, r.data.photos);
 // A product that is only on its way (incoming batch, no stock) shows as sold out, with no date.

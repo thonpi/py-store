@@ -963,8 +963,8 @@ async function viewProduct(v, id) {
   bindPhotos(v, id, p.photos || []);
 }
 
-// Product photos: up to 10, in order; the first is the cover on lists and the public shop.
-const MAX_PHOTOS = 10;
+// Product photos: up to 20, in order; the first is the cover on lists and the public shop.
+const MAX_PHOTOS = 20;
 function photosCard(p) {
   const ph = p.photos || [];
   return `<div class="card" id="photos"><div class="spread"><h2>${esc(t('photos'))} <span class="hint">${ph.length}/${MAX_PHOTOS}</span></h2>
