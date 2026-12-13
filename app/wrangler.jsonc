@@ -14,7 +14,7 @@
     "binding": "ASSETS",
     "not_found_handling": "single-page-application",
     // Only the API and photos run the script; everything else is a static file.
-    "run_worker_first": ["/api/*", "/photo/*", "/pub/*"]
+    "run_worker_first": ["/api/*", "/photo/*", "/pub/*", "/shop", "/robots.txt", "/sitemap.xml"]
   },
   "d1_databases": [
     {

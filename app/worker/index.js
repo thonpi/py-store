@@ -1736,13 +1736,11 @@ route('GET', '/api/public/catalog', async ({ env }) => {
   }, 200, { 'cache-control': 'public, max-age=60' });
 }, 'public');
 
-// One product's page on the public shop: all photos, the description (product note), every priced option.
-route('GET', '/api/public/products/:id', async ({ env, params }) => {
-  if (!(await catalogOn(env))) throw new HttpError(404, 'catalog_off');
-  const id = int(params.id);
-  const s = await getSettings(env);
+// One public product: all photos, the description (product note), every priced option, its delivery options.
+// null when it is hidden, archived or has no priced option. Used by the product API and the server-filled shop page.
+async function publicProduct(env, id, s) {
   const p = await env.DB.prepare('SELECT id, name_km, name_en, category_id, photo_key, notes FROM products WHERE id = ? AND active = 1 AND public = 1').bind(id).first();
-  if (!p) throw new HttpError(404, 'not_found');
+  if (!p) return null;
   const [{ results: variants }, { results: photos }, { results: delivery }] = await Promise.all([
     env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND v.product_id = ? ORDER BY v.id').bind(id).all(),
     env.DB.prepare('SELECT key FROM product_photos WHERE product_id = ? ORDER BY sort, id').bind(id).all(),
@@ -1750,10 +1748,115 @@ route('GET', '/api/public/products/:id', async ({ env, params }) => {
       WHERE pd.product_id = ? AND d.active = 1 ORDER BY d.scope = 'provinces', d.sort, d.time_from, d.id`).bind(id).all(),
   ]);
   const live = variants.map((x) => withForecast(x, s)).filter((x) => x.retail_price > 0).map(publicVariant);
-  if (!live.length) throw new HttpError(404, 'not_found');
-  return json({ shop: publicShop(s, env), product: { ...p, description: p.notes || '', notes: undefined, photos: photos.map((x) => x.key), variants: live, delivery } },
-    200, { 'cache-control': 'public, max-age=60' });
+  if (!live.length) return null;
+  return { ...p, description: p.notes || '', notes: undefined, photos: photos.map((x) => x.key), variants: live, delivery };
+}
+
+route('GET', '/api/public/products/:id', async ({ env, params }) => {
+  if (!(await catalogOn(env))) throw new HttpError(404, 'catalog_off');
+  const s = await getSettings(env);
+  const product = await publicProduct(env, int(params.id), s);
+  if (!product) throw new HttpError(404, 'not_found');
+  return json({ shop: publicShop(s, env), product }, 200, { 'cache-control': 'public, max-age=60' });
 }, 'public');
+
+// ----- search engines and link previews (PYS-42) -----
+// The shop page is filled in by its script, which Telegram, Facebook and TikTok previews never run. So the Worker
+// writes each page's title, description, photo and price into the HTML itself (Open Graph + schema.org Product),
+// with the same limits as the shop: public products, retail prices, in stock / sold out only.
+const escAttr = (x) => String(x ?? '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const clip = (x, n) => { const t = String(x || '').replace(/\s+/g, ' ').trim(); return t.length > n ? t.slice(0, n - 1).trimEnd() + '…' : t; };
+const usd = (x) => '$' + Number(x).toFixed(2);
+const SHOP_DESC_KM = 'ទំនិញល្អ តម្លៃសមរម្យ · ដឹកជញ្ជូនក្នុងភ្នំពេញ និងទូទាំងប្រទេស · ទូទាត់ពេលទទួលទំនិញ (COD) ឬ ABA';
+
+async function shopPage(req, env, url) {
+  const asset = await env.ASSETS.fetch(new Request(new URL('/shop', url)));
+  if (!asset.ok) return asset;
+  let html = await asset.text();
+  let meta;
+  try { meta = await shopMeta(env, url); } catch (e) { console.error('shop meta', e); meta = null; }
+  if (meta) {
+    html = html.replace(/<title>[\s\S]*?<\/title>/, `<title>${escAttr(meta.title)}</title>`)
+      .replace(/<meta name="description"[^>]*>/, `<meta name="description" content="${escAttr(meta.description)}">`)
+      .replace('</head>', meta.head + '\n</head>');
+  }
+  return new Response(html, { status: meta?.status || 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'public, max-age=60' } });
+}
+
+async function shopMeta(env, url) {
+  const origin = url.origin;
+  if (!(await catalogOn(env))) return { title: 'PY Store', description: '', head: '<meta name="robots" content="noindex">' };
+  const s = await getSettings(env);
+  const shopName = s.shop_name || 'PY Store';
+  const tags = (m) => Object.entries(m).filter(([, v]) => v).map(([k, v]) => `<meta ${/^(og|product):/.test(k) ? 'property' : 'name'}="${k}" content="${escAttr(v)}">`).join('\n');
+  const ld = (o) => `<script type="application/ld+json">${JSON.stringify(o).replace(/</g, '\\u003c')}</script>`;
+  const id = int(url.searchParams.get('p'));
+  const p = id ? await publicProduct(env, id, s) : null;
+  if (p) {
+    const link = `${origin}/shop?p=${p.id}`;
+    const prices = p.variants.map((v) => v.price);
+    const lo = Math.min(...prices), hi = Math.max(...prices);
+    const priceText = lo === hi ? usd(lo) : `${usd(lo)}–${usd(hi)}`;
+    const inStock = p.variants.some((v) => v.availability === 'in');
+    const name = p.name_km; // Khmer first; the English name goes in the data for Google (alternateName)
+    const title = `${name} · ${priceText} | ${shopName}`;
+    const description = clip([priceText, inStock ? 'មានស្តុក' : 'អស់ស្តុក', p.description || SHOP_DESC_KM].join(' · '), 200);
+    const images = p.photos.map((k) => `${origin}/pub/photo/${encodeURIComponent(k)}`);
+    const offer = (price, avail) => ({ price: price.toFixed(2), priceCurrency: 'USD', availability: `https://schema.org/${avail === 'in' ? 'InStock' : 'OutOfStock'}`, url: link });
+    const product = {
+      '@context': 'https://schema.org', '@type': 'Product', name, alternateName: p.name_en || undefined, url: link, description: clip(p.description, 1000) || undefined,
+      image: images.length ? images : undefined, brand: { '@type': 'Brand', name: shopName },
+      offers: lo === hi ? offer(lo, inStock ? 'in' : 'out')
+        : { '@type': 'AggregateOffer', lowPrice: lo.toFixed(2), highPrice: hi.toFixed(2), priceCurrency: 'USD', offerCount: p.variants.length,
+          availability: `https://schema.org/${inStock ? 'InStock' : 'OutOfStock'}`, url: link },
+    };
+    if (product.offers.price) product.offers['@type'] = 'Offer';
+    return {
+      title, description,
+      head: [`<link rel="canonical" href="${escAttr(link)}">`, tags({
+        'og:type': 'product', 'og:site_name': shopName, 'og:title': `${name} · ${priceText}`, 'og:description': description, 'og:url': link,
+        'og:image': images[0] || `${origin}/og.png`, 'og:image:alt': name, 'og:locale': 'km_KH',
+        'product:price:amount': lo.toFixed(2), 'product:price:currency': 'USD', 'product:availability': inStock ? 'in stock' : 'out of stock',
+        'twitter:card': images[0] ? 'summary_large_image' : 'summary', 'twitter:title': `${name} · ${priceText}`, 'twitter:description': description, 'twitter:image': images[0] || `${origin}/og.png`,
+      }), ld(product)].join('\n'),
+    };
+  }
+  // The shop's front page (or a product that is gone: not indexed, previews show the shop).
+  const description = SHOP_DESC_KM;
+  const head = [id ? '<meta name="robots" content="noindex">' : `<link rel="canonical" href="${origin}/shop">`, tags({
+    'og:type': 'website', 'og:site_name': shopName, 'og:title': shopName, 'og:description': description, 'og:url': `${origin}/shop`,
+    'og:image': `${origin}/og.png`, 'og:image:width': '1200', 'og:image:height': '630', 'og:locale': 'km_KH',
+    'twitter:card': 'summary_large_image', 'twitter:title': shopName, 'twitter:description': description, 'twitter:image': `${origin}/og.png`,
+  }), ld({ '@context': 'https://schema.org', '@type': 'Store', name: shopName, url: `${origin}/shop`, image: `${origin}/og.png`, logo: `${origin}/og.png`,
+    telephone: (String(s.shop_phone || '').split(/[\/,;]/)[0] || '').trim() || undefined, priceRange: '$',
+    address: { '@type': 'PostalAddress', addressLocality: 'Phnom Penh', addressCountry: 'KH' } })].join('\n');
+  return { title: `${shopName} · ទំនិញល្អ តម្លៃសមរម្យ`, description, head, status: id ? 404 : 200 };
+}
+
+function robotsTxt(url) {
+  return new Response(['User-agent: *', 'Allow: /api/public/', 'Disallow: /api/', 'Disallow: /photo/', '', `Sitemap: ${url.origin}/sitemap.xml`, ''].join('\n'),
+    { headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'public, max-age=3600' } });
+}
+
+// Every product the shop lists (public, with a priced option), with its cover photo.
+async function sitemapXml(env, url) {
+  const o = url.origin;
+  let rows = null;
+  if (await catalogOn(env)) {
+    const s = await getSettings(env);
+    const [{ results: products }, { results: variants }] = await Promise.all([
+      env.DB.prepare('SELECT id, photo_key FROM products WHERE active = 1 AND public = 1 ORDER BY id DESC').all(),
+      env.DB.prepare(VARIANT_STATS_SQL + ' WHERE v.active = 1 AND p.active = 1 AND p.public = 1').all(),
+    ]);
+    const priced = new Set(variants.map((x) => withForecast(x, s)).filter((x) => x.retail_price > 0).map((x) => x.product_id));
+    rows = products.filter((p) => priced.has(p.id));
+  }
+  const x = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+  const urls = rows ? [`<url><loc>${o}/shop</loc></url>`, ...rows.map((r) => `<url><loc>${x(`${o}/shop?p=${r.id}`)}</loc>${r.photo_key
+    ? `<image:image><image:loc>${x(`${o}/pub/photo/${encodeURIComponent(r.photo_key)}`)}</image:loc></image:image>` : ''}</url>`)] : [];
+  return new Response(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:image="http://www.google.com/schemas/sitemap-image/1.1">\n${urls.join('\n')}\n</urlset>\n`,
+    { headers: { 'content-type': 'application/xml; charset=utf-8', 'cache-control': 'public, max-age=3600' } });
+}
 
 // ----- shop activity (PYS-41): anonymous daily counts; nothing personal is stored -----
 const SHOP_EVENTS = ['visit', 'view', 'chat', 'call', 'order'];
@@ -1934,6 +2037,11 @@ export default {
   },
   async fetch(req, env, ctx) {
     const url = new URL(req.url);
+    if (req.method === 'GET' || req.method === 'HEAD') {
+      if (url.pathname === '/robots.txt') return robotsTxt(url);
+      if (url.pathname === '/sitemap.xml') return sitemapXml(env, url).catch((e) => (console.error(e), new Response('error', { status: 500 })));
+      if (url.pathname === '/shop') return shopPage(req, env, url);
+    }
     if (!url.pathname.startsWith('/api/') && !url.pathname.startsWith('/photo/') && !url.pathname.startsWith('/pub/')) return env.ASSETS.fetch(req);
     try {
       const r = routes.find((r) => r.method === req.method && r.re.test(url.pathname));

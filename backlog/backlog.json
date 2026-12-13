@@ -926,6 +926,18 @@
       "description": "",
       "subtasks": [],
       "created": "2026-12-13"
+    },
+    {
+      "key": "PYS-42",
+      "epic": "P3",
+      "type": "story",
+      "status": "In Review",
+      "priority": "Medium",
+      "owner": "Claude",
+      "title": "Search engines and link previews: each shop page has its own title, description, photo and price in the HTML (Open Graph, schema.org Product), robots.txt and a sitemap",
+      "description": "",
+      "subtasks": [],
+      "created": "2026-12-13"
     }
   ],
   "questions": [
@@ -1066,6 +1078,10 @@
     {
       "date": "2026-12-13",
       "text": "PYS-41 built and deployed (629beff7): shop_stats (migration 0011, after backup py-store-2026-12-13-pre0011.sql), /api/public/hit, owner report Money & reports → Online shop. Tests 8 / 273 / 156."
+    },
+    {
+      "date": "2026-12-13",
+      "text": "PYS-42 deployed (19c6e35f): /shop served by the Worker with per-page title, description, Open Graph, schema.org Product/Store; robots.txt; sitemap.xml; og.png. Tests 8 / 287 / 156."
     }
   ]
 }

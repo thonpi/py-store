@@ -78,4 +78,7 @@ npm run backup -- --local                  # export the database to backups/ (wi
   **Shop activity** (`shop_stats`, PYS-41): anonymous daily counts per product of visit / view / chat / call / order, sent by
   `shop.js` once per kind per visit (`POST /api/public/hit`) and `order` by the Worker; no names, phones, IPs or cookies.
   Owner only: Money & reports → Online shop, a line on the product page, one line in the morning summary. Kept ~13 months.
+  **Search and previews** (PYS-42): the Worker serves `/shop` itself and writes each page's title, description, Open Graph tags
+  (product cover photo, else `og.png`) and schema.org Product / Store data into the HTML, under the same limits (price, in stock /
+  sold out). Hidden, unknown or off: `noindex`, nothing named. `/robots.txt` and `/sitemap.xml` (public products) come from the Worker too.
   Brand files and guide: `sales/brand/` (not in git).

@@ -526,6 +526,42 @@ await hitIt({ e: 'visit' });
 ok('nothing counted while the shop is off', (await O.get('/api/shop-stats?days=7')).data.totals.visit === st1.totals.visit);
 await O.put('/api/settings', { catalog_enabled: '1' });
 
+section = '23 Search engines and link previews';
+const page = async (u) => { const res = await fetch(B + u); return { status: res.status, type: res.headers.get('content-type') || '', html: await res.text() }; };
+const metaOf = (html, k) => (html.match(new RegExp(`<meta (?:property|name)="${k}" content="([^"]*)"`)) || [])[1];
+const ldOf = (html) => { const m = html.match(/<script type="application\/ld\+json">([\s\S]*?)<\/script>/); return m ? JSON.parse(m[1]) : null; };
+const pub1 = (await X.get('/api/public/products/1')).data.product;
+let pg = await page('/shop?p=1');
+ok('product page: its own title with the price', pg.status === 200 && pg.html.includes(`<title>${pub1.name_km}`) && /<title>[^<]*\$\d/.test(pg.html), pg.html.match(/<title>.*<\/title>/)?.[0]);
+ok('product page: preview title, description and its own photo', metaOf(pg.html, 'og:title')?.includes(pub1.name_km) && metaOf(pg.html, 'og:image')?.includes('/pub/photo/' + encodeURIComponent(pub1.photos[0]))
+  && metaOf(pg.html, 'og:type') === 'product' && !!metaOf(pg.html, 'og:description'), [metaOf(pg.html, 'og:title'), metaOf(pg.html, 'og:image')]);
+ok('product page: canonical link to itself', pg.html.includes('<link rel="canonical" href="') && pg.html.includes('/shop?p=1">'));
+const ld = ldOf(pg.html);
+ok('product page: schema.org Product with USD price and availability only', ld?.['@type'] === 'Product' && ld.offers && /^\d+\.\d\d$/.test(ld.offers.price || ld.offers.lowPrice)
+  && ld.offers.priceCurrency === 'USD' && /schema\.org\/(InStock|OutOfStock)$/.test(ld.offers.availability), ld);
+ok('product page: nothing private in the page (no counts, cost, supplier)', !/inventoryLevel|"stock"|cost|supplier|1688|incoming|eta/i.test(JSON.stringify(ld)) && !/(unit_cost|supplier_name|source_url)/.test(pg.html));
+ok('product page: the shop script still loads', pg.html.includes('/shop.js') && pg.type.startsWith('text/html'));
+pg = await page('/shop');
+ok('shop front page: canonical, shop preview image, Store data', pg.html.includes('/shop">') && metaOf(pg.html, 'og:image')?.endsWith('/og.png') && ldOf(pg.html)?.['@type'] === 'Store', metaOf(pg.html, 'og:image'));
+ok('share image is there', (await fetch(B + '/og.png')).headers.get('content-type')?.includes('image/png'));
+pg = await page('/shop?p=999999');
+ok('unknown product: 404, not indexed', pg.status === 404 && pg.html.includes('noindex') && pg.html.includes('/shop.js'), pg.status);
+await O.patch('/api/products/1', { public: false });
+pg = await page('/shop?p=1');
+ok('hidden product: no name or photo in the page', pg.status === 404 && !pg.html.includes(pub1.name_km) && !pg.html.includes(pub1.photos[0]));
+let sm = await (await fetch(B + '/sitemap.xml')).text();
+ok('sitemap leaves out hidden products', !sm.includes('/shop?p=1<'), sm.slice(0, 300));
+await O.patch('/api/products/1', { public: true });
+const smRes = await fetch(B + '/sitemap.xml'); sm = await smRes.text();
+ok('sitemap lists the shop and its products, with photos', smRes.headers.get('content-type')?.includes('xml') && sm.includes('/shop</loc>') && sm.includes('/shop?p=1</loc>') && sm.includes('<image:loc>'), sm.slice(0, 300));
+const rb = await (await fetch(B + '/robots.txt')).text();
+ok('robots.txt: shop data open, private API closed, sitemap named', rb.includes('Allow: /api/public/') && rb.includes('Disallow: /api/') && rb.includes('Sitemap: ') && rb.includes('/sitemap.xml'), rb);
+await O.put('/api/settings', { catalog_enabled: '0' });
+pg = await page('/shop?p=1');
+const smOff = await (await fetch(B + '/sitemap.xml')).text();
+ok('shop off: page not indexed, no products named, sitemap empty', pg.html.includes('noindex') && !pg.html.includes(pub1.name_km) && !smOff.includes('<url>'));
+await O.put('/api/settings', { catalog_enabled: '1' });
+
 const failed = results.filter((x) => !x.pass);
 let last = '';
 for (const x of results) { if (x.s !== last) console.log('\n' + (last = x.s)); console.log(`  ${x.pass ? '✓' : '✗'} ${x.name}${x.pass ? '' : '  → ' + JSON.stringify(x.info).slice(0, 300)}`); }
